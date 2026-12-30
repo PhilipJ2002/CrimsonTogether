@@ -1,0 +1,21 @@
+<UserControl x:Class="Cdmp.Launcher.Screens.Ready" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher"
+             xmlns:s="clr-namespace:Cdmp.Launcher.Screens">
+    <Canvas>
+        <l:Figure x:Name="Both" State="Ready" />
+        <l:Checks x:Name="Six" Around="True" />
+        <Button Style="{StaticResource WayBack}" Content="Leave the lobby" Click="OnLeave" />
+        <s:Player x:Name="MyWords" Canvas.Left="138" Canvas.Top="348" Width="300" HorizontalContentAlignment="Right" />
+        <s:Player x:Name="YourWords" Friend="True" Canvas.Left="682" Canvas.Top="348" Width="300" HorizontalContentAlignment="Left" />
+        <l:Spaced Text="You are both ready" Style="{StaticResource ReadyTitle}" Canvas.Top="421" Width="1120" TextAlignment="Center" />
+        <Grid Canvas.Top="476" Width="1120">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <Button x:Name="Start" Grid.Column="1" Style="{StaticResource Go}" l:Ui.Ground="ground-go-380x74-41" MinWidth="380" MinHeight="74" FontSize="30" Content="Start together" Click="OnStart" />
+            <ContentControl x:Name="Theirs" Grid.Column="1" Style="{StaticResource Quiet}" l:Ui.Ground="ground-quiet-380x74-41" MinWidth="380" MinHeight="74" FontSize="25" />
+            <Button Grid.Column="2" Content="Not yet" HorizontalAlignment="Left" Margin="22,0,0,0" Click="OnNotReady" />
+        </Grid>
+        <s:NewsLine x:Name="Line" Size="16" Canvas.Left="222" Canvas.Top="561" Width="676" />
+    </Canvas>
+</UserControl>

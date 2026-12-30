@@ -1,0 +1,24 @@
+<!-- Two who have played before. Also HomeFriend: the same with the roles changed. -->
+<UserControl x:Class="Cdmp.Launcher.Screens.Home" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher">
+    <Canvas>
+        <l:InkPanel Key="ink-Home" />
+        <l:Halo Radius="250" Opacity=".72" Canvas.Left="222" Canvas.Top="352" />
+        <l:Medallion Empty="True" Radius="100" Canvas.Left="326" Canvas.Top="352" />
+        <l:Medallion x:Name="You" Radius="100" Canvas.Left="192" Canvas.Top="352" />
+        <Ellipse Width="380.9" Height="380.9" Stroke="#66ECE6D8" StrokeThickness=".9" StrokeDashArray="2.22 7.78" Canvas.Left="1.55" Canvas.Top="161.55" />
+        <StackPanel Width="560" Canvas.Left="500" Canvas.Top="170">
+            <l:Spaced x:Name="Welcome" Style="{StaticResource LineAboveTitle}" Margin="30,0,0,0" />
+            <!-- a long name goes to its own line, as large as it fits -->
+            <WrapPanel Margin="30,6,0,25">
+                <l:Spaced x:Name="PlayWith" Style="{StaticResource BigTitle}" Margin="0,0,13.4,0" />
+                <Viewbox StretchDirection="DownOnly" MaxWidth="500"><l:Spaced Text="{Binding FriendName}" Style="{StaticResource BigTitle}" /></Viewbox>
+            </WrapPanel>
+            <l:RowButton x:Name="Again" l:Ui.Ground="ground-brass-560x104-31" Gold="True" MinHeight="104" TitleSize="30" NoteSize="17" Chevron="35" Click="OnAgain" />
+            <l:RowButton x:Name="Instead" MinHeight="72" Margin="0,6" Click="OnInstead" />
+            <l:RowButton x:Name="Coop" l:Ui.Ground="ground-rest-560x46-37" MinHeight="46" Padding="30,6,52,6" Chevron="16" Click="OnCoop" />
+        </StackPanel>
+    </Canvas>
+</UserControl>

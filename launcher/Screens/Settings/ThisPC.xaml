@@ -1,0 +1,62 @@
+<UserControl x:Class="Cdmp.Launcher.Screens.ThisPC" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher" xmlns:s="clr-namespace:Cdmp.Launcher.Screens">
+    <UserControl.Resources>
+        <Style TargetType="l:Row" BasedOn="{StaticResource {x:Type l:Row}}">
+            <Setter Property="TitleSize" Value="18" />
+            <Setter Property="MinHeight" Value="76" />
+            <Setter Property="Margin" Value="0,0,0,5" />
+        </Style>
+        <!-- as high as a row on the left with the space below it -->
+        <Style TargetType="l:RowButton" BasedOn="{StaticResource {x:Type l:RowButton}}">
+            <Setter Property="l:Ui.Ground" Value="" />
+            <Setter Property="Height" Value="80" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="TitleSize" Value="18" />
+            <Setter Property="NoteSize" Value="15" />
+            <Setter Property="Chevron" Value="16" />
+        </Style>
+        <Style TargetType="Border"><Setter Property="BorderBrush" Value="{StaticResource Line}" /><Setter Property="BorderThickness" Value="0,0,0,1" /></Style>
+    </UserControl.Resources>
+    <Canvas>
+        <l:InkPanel x:Name="Ink" Key="ink-ThisPCNoLobby" />
+        <l:Spaced Canvas.Left="56" Canvas.Top="66" Style="{StaticResource PageTitle}" Text="This PC" />
+
+        <StackPanel Canvas.Left="40" Canvas.Top="124" Width="596">
+            <l:Row x:Name="NameRow" l:Ui.Ground="ground-rest-596x76-82" Title="Your name">
+                <TextBox x:Name="PlayerName" Width="220" MaxLength="24" LostKeyboardFocus="OnName" KeyDown="OnNameKey" AutomationProperties.Name="Your name" />
+            </l:Row>
+            <l:Row x:Name="FolderRow" l:Ui.Ground="ground-rest-596x66-84" Title="Game folder">
+                <Button Content="Change" Click="OnFolder" AutomationProperties.Name="Change the game folder" />
+            </l:Row>
+            <l:Row x:Name="ModRow" l:Ui.Ground="ground-rest-596x54-80">
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="ModSwitch" Click="OnModSwitch" />
+                    <Button x:Name="ModRemove" Content="Remove" Click="OnRemove" Margin="12,0,0,0" />
+                </StackPanel>
+            </l:Row>
+            <l:Row x:Name="OthersRow" l:Ui.Ground="ground-rest-596x54-85" Title="Other mods">
+                <Grid>
+                    <TextBlock x:Name="NoOthers" Style="{StaticResource RowNote}" Text="None found" />
+                    <Button x:Name="ShowOther" Content="Show it" Click="OnShowOther" />
+                </Grid>
+            </l:Row>
+            <l:Row l:Ui.Ground="ground-rest-596x54-81" Title="Show on Discord" Note="Others see that you play Crimson Together, never who with.">
+                <CheckBox x:Name="ShowOnDiscord" IsChecked="{Binding Settings.ShowOnDiscord, NotifyOnSourceUpdated=True}" Binding.SourceUpdated="OnDiscord" AutomationProperties.Name="Show on Discord" />
+            </l:Row>
+        </StackPanel>
+
+        <StackPanel Canvas.Left="672" Canvas.Top="76" Width="404">
+            <l:Spaced Style="{StaticResource SectionTitle}" Text="Help" Height="42" />
+            <Border BorderBrush="{StaticResource DullGold}" />
+            <Border><l:RowButton x:Name="Zip" Title="Make a diagnose zip" Click="OnZip" /></Border>
+            <Border><l:RowButton Title="Open save backups" Note="Copies of your saves, made when you meet another player." Click="OnBackups" /></Border>
+            <Border><l:RowButton Title="Guide and source" Note="How to play, and the code. Opens in your browser." Click="OnGuide" /></Border>
+            <Border><l:RowButton x:Name="Privacy" Title="Privacy" Note="What leaves this PC, and who gets it." Click="OnPrivacy" /></Border>
+            <Border><l:RowButton Title="Licences" Note="The authors, the fonts and everything built in." Click="OnLicences" /></Border>
+        </StackPanel>
+
+        <s:Strip x:Name="Bottom" Canvas.Left="40" Canvas.Top="566" />
+    </Canvas>
+</UserControl>

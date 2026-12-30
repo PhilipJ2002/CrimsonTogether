@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>CrimsonTogether</AssemblyName>
+    <ApplicationIcon>art\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- the name in the task manager; the file keeps its own -->
+    <AssemblyTitle>Crimson Together</AssemblyTitle>
+    <RootNamespace>Cdmp.Launcher</RootNamespace>
+    <Version>0.6.0</Version>
+    <Company>Crimson Together</Company>
+    <Product>Crimson Together</Product>
+    <Description>Unofficial co-op mod launcher for Crimson Desert</Description>
+    <Copyright>Copyright (C) 2026 BreakNeck LLC; original work (C) 2026 ByJunter. GPL-3.0. Not affiliated with Pearl Abyss.</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- one exe for players: no .NET install needed -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- what the launcher installs into the game's bin64 folder -->
+    <EmbeddedResource Include="..\dist\CrimsonTogether.asi" LogicalName="payload.CrimsonTogether.asi" />
+    <EmbeddedResource Include="..\third_party\ultimate-asi-loader\v9.7.4\dinput8.dll" LogicalName="payload.winmm.dll" />
+    <EmbeddedResource Include="..\kit\public\CrimsonTogether.ini.anfitrion" LogicalName="template.host.ini" />
+    <EmbeddedResource Include="..\kit\public\CrimsonTogether.ini.invitado" LogicalName="template.guest.ini" />
+    <!-- the texts of the licences page -->
+    <EmbeddedResource Include="..\LICENSE" LogicalName="licence.own.txt" />
+    <EmbeddedResource Include="..\THIRD-PARTY-NOTICES.txt" LogicalName="licence.others.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the owner's picture and logo; Art.xaml names them. art.ps1 makes all three files. -->
+    <Resource Include="art\backdrop.jpg;art\logo.png" />
+    <!-- SIL Open Font License, see THIRD-PARTY-NOTICES.txt -->
+    <Resource Include="Fonts\*.ttf" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- WPF projects leave these two out of the usings every file has -->
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CdmpLauncher.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,27 @@
+<UserControl x:Class="Cdmp.Launcher.Screens.LobbyFrame" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher"
+             xmlns:s="clr-namespace:Cdmp.Launcher.Screens">
+    <!-- what the screens before "both ready" have in common: way back, title, both players, the six checks, "I am ready" -->
+    <Canvas>
+        <Button Style="{StaticResource WayBack}" Content="Leave the lobby" Click="OnLeave" />
+        <l:Medallion x:Name="Me" Canvas.Left="190" Canvas.Top="214" />
+        <l:Medallion x:Name="You" Canvas.Left="930" Canvas.Top="214" />
+        <l:Checks x:Name="Six" />
+        <StackPanel Canvas.Left="290" Canvas.Top="76" Width="540">
+            <l:Spaced x:Name="Title" Style="{StaticResource LobbyTitle}" TextAlignment="Center" />
+            <TextBlock x:Name="Line" Style="{StaticResource Text17}" TextAlignment="Center" Margin="0,5,0,0" />
+        </StackPanel>
+        <s:Player x:Name="MyWords" Canvas.Left="70" Canvas.Top="322" Width="240" HorizontalContentAlignment="Center" />
+        <s:Player x:Name="YourWords" Friend="True" Canvas.Left="810" Canvas.Top="322" Width="240" HorizontalContentAlignment="Center" />
+        <Grid x:Name="Middle" Canvas.Left="330" Canvas.Top="318" Width="460" Height="62">
+            <Button x:Name="Go" Style="{StaticResource Go}" Content="I am ready" HorizontalAlignment="Center" VerticalAlignment="Center" Click="OnReady" />
+            <Button x:Name="SmallGo" Content="I am ready" FontSize="17" MinHeight="42" Padding="29,0" HorizontalAlignment="Center" Click="OnReady" />
+            <StackPanel x:Name="Waiting" Orientation="Horizontal" HorizontalAlignment="Center">
+                <ContentControl x:Name="WaitingFor" Style="{StaticResource Quiet}" Margin="0,0,18,0" VerticalAlignment="Center" />
+                <Button x:Name="NotYet" Content="Not yet" Click="OnNotReady" />
+            </StackPanel>
+        </Grid>
+    </Canvas>
+</UserControl>

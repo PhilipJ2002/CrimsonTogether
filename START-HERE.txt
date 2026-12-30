@@ -1,0 +1,56 @@
+CRIMSON TOGETHER 0.6.0 - first test
+Play Crimson Desert (Steam, version 1.0.0.4090) together with one friend.
+
+Unofficial, early test version without support. Not affiliated with or
+endorsed by Pearl Abyss. It has never been played in the real game yet.
+Do not use it with a save you cannot lose.
+
+
+1. COPY YOUR SAVE (both of you)
+   Close the game. Press Windows+R, paste
+      %LOCALAPPDATA%\Pearl Abyss\CD
+   and press Enter. Copy the folder "save" to your Desktop.
+
+2. OPEN CrimsonTogether.exe (both of you, from the same zip)
+   Unpack the zip first. Windows will probably name an unknown publisher,
+   because the file is not signed: "More info", then "Run anyway".
+   Do not turn your virus scanner off.
+
+3. TURN ON QUEST SHARING (both of you)
+   Co-op settings, "Share quests and boss fights". It changes your own save.
+
+4. MEET
+   The one who is LESS FAR in the story: "Host a game", "Copy invite",
+   send it to the friend.
+   The other one: "Join a friend", paste the code, "Join the lobby".
+   "Quests" must say "Shared". Both press "I am ready", then the host
+   presses "Start together".
+
+5. IN THE GAME
+   Both play Kliff, load your save and travel to the same place.
+   Wait for "you now share quests and boss fights with ...".
+   Start with a few enemies, then one small side quest, then a boss.
+   The host talks to people and does the quest steps, the guest stays close.
+
+STOP AT ONCE when a quest is stuck, jumps ahead or plays by itself, or when
+a save does not load. Close the game and do not play on in that save.
+
+
+SOMETHING WENT WRONG
+   Write down the time and what happened. In the launcher: "This PC and help",
+   "Make a diagnose zip". Send it to your friend, who makes one too.
+
+GET AN OLD SAVE BACK
+   Close the game. In the launcher: "This PC and help", "Open save backups".
+   The names are date and time. Copy the one from before the trouble (not one
+   that ends in ".partial"), go up one folder to "CD", rename "save" to
+   "save_broken", paste the copy there and rename it to "save".
+
+SWITCH IT OFF OR REMOVE IT
+   The mod stays in the game after you close it. "This PC and help":
+   "Turn off" or "Remove".
+
+
+The plan for the first evening, all keys and the source code:
+https://github.com/PhilipJ2002/CrimsonTogether
+Free software under the GNU GPL version 3, no warranty. See the folder Licences.

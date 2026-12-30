@@ -1,0 +1,16 @@
+<UserControl x:Class="Cdmp.Launcher.Screens.Countdown" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher"
+             xmlns:s="clr-namespace:Cdmp.Launcher.Screens">
+    <Canvas>
+        <l:Figure x:Name="Both" State="Countdown" />
+        <s:Player x:Name="MyWords" Canvas.Left="102" Canvas.Top="380" Width="300" HorizontalContentAlignment="Right" />
+        <s:Player x:Name="YourWords" Friend="True" Canvas.Left="718" Canvas.Top="380" Width="300" HorizontalContentAlignment="Left" />
+        <l:Spaced Text="Starting together" Style="{StaticResource PageTitle}" Canvas.Top="476" Width="1120" TextAlignment="Center" />
+        <Grid Canvas.Top="524" Width="1120">
+            <Button x:Name="Stop" Style="{StaticResource Dark}" l:Ui.Ground="ground-ink-300x62-44" MinWidth="300" MinHeight="62" FontSize="27" Content="Stop" HorizontalAlignment="Center" IsCancel="True" Click="OnStop" />
+        </Grid>
+        <TextBlock x:Name="Line" Style="{StaticResource Text}" Canvas.Top="594" Width="1120" TextAlignment="Center" />
+    </Canvas>
+</UserControl>

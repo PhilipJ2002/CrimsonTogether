@@ -1,0 +1,339 @@
+#pragma once
+// Blows between the two players' worlds, the part that needs no game (guest_hits,
+// player_hits and piece4_test use it): where the game's hit messages keep their
+// fields, sending a real staggering batch again about another target, and the
+// rules for the other player's blows on a boss, for finishing an enemy and for
+// their enemies' blows on our own player.
+// Pure logic, unit-tested (tests/hits_tests.inc).
+//
+// Layouts: the game's own parsers run on marked bytes, the same on 1.0.0.3549
+// and 1.0.0.4090 (4014 lies between). [2976] in brackets, as the notes have it:
+//   accessor (which attack): u8 type, then for
+//     0, an action, 13 B [12]: u8 slot | u32 action hash | u16 id | u32 frame | u8
+//     1, a projectile, 24 B: u32 owner | u32 index | u32 ProjectileInfo key | u8 | u32 a | u8 b | u32 shooter | u8
+//     2: nothing. 3, 10 B: u8 | u32 | u16 | u16
+//   DoFrameEventReq: u8 4 | u32 attacker | ... | +0x1FB accessor [0x1F7] | tag and data | target entries
+//   AttackTargetAck: u32 target | u32 attacker | u8 flags | ... | +0x71 target position [0x69] |
+//     +0x8B hit point [0x83] | ... | +0xC3 the accessor of its DoFrameEventReq, to the end [0xBB]
+//   ApplyActionRestrictionAck, 69 B [77]: u32 target | ... | +0x14 u64 delay | +0x1C u32 instance [0x24] | ... |
+//     +0x2C u32 restriction [0x34] | +0x30 u32 attack hash [0x38] | +0x3C u8 slot type [0x44] | +0x41 u32 source [0x49]
+//   ApplyBuffAck, 77 B: u32 holder | u32 buff | ... | +0x14 u32 instance | +0x18 u32 source | +0x1C u32 holder |
+//     +0x29 vec3 source position | +0x39 and +0x41 u64 server ms | +0x49 u32 buff
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include "common/enemy_load.h"
+#include "common/keys.h"
+#include "common/protocol.h"
+
+namespace cdmp::hit_batch {
+
+using Bytes = std::vector<uint8_t>;
+
+inline constexpr size_t kFrameAccessor = 0x1FB;
+inline constexpr size_t kFrameHead = 0x20A;  // no target entry starts before
+inline constexpr size_t kAtaTargetPos = 0x71, kAtaPoint = 0x8B, kAtaAccessor = 0xC3;
+inline constexpr size_t kAarSize = 69, kAarDelay = 0x14, kAarInstance = 0x1C, kAarRestriction = 0x2C,
+                        kAarSlotType = 0x3C, kAarSource = 0x41;
+inline constexpr size_t kBuffSize = 77, kBuffId = 0x04, kBuffInstance = 0x14, kBuffSource = 0x18, kBuffHolder = 0x1C,
+                        kBuffSourcePos = 0x29, kBuffServerMs = 0x39, kBuffServerMs2 = 0x41, kBuffId2 = 0x49;
+
+inline uint32_t u32_at(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+template <typename T>
+void put(Bytes& b, size_t at, const T& v) {
+    std::memcpy(b.data() + at, &v, sizeof v);
+}
+
+// ---- which attack
+constexpr uint64_t act_key(uint32_t hash, uint32_t frame) { return static_cast<uint64_t>(hash) << 32 | frame; }
+
+inline size_t accessor_size(uint8_t type) {
+    constexpr size_t kSize[] = {13, 24, 1, 10};
+    return type < std::size(kSize) ? kSize[type] : 0;
+}
+
+// Action hash + frame. A projectile: its ProjectileInfo key and a << 8 | b, which decide
+// its attack and damage (pendiente-proyectiles.md §1.3).
+inline uint64_t act_of(const uint8_t* accessor) {
+    if (accessor[0] == 0) return act_key(u32_at(accessor + 2), u32_at(accessor + 8));
+    if (accessor[0] == 1) return act_key(u32_at(accessor + 9), u32_at(accessor + 14) << 8 | accessor[18]);
+    return act_key(0, accessor[0]);  // names no attack: one key for all of its type
+}
+
+// ---- the server's messages about a blow
+// Laid out as we know it: its accessor fills exactly the rest of the message.
+inline bool is_attack_target(const uint8_t* p, size_t n) {
+    return n > kAtaAccessor && n == kAtaAccessor + accessor_size(p[kAtaAccessor]);
+}
+
+// Who gave the blow of a restriction; 0 = it is not laid out as we know it.
+inline uint32_t restriction_source(const uint8_t* p, size_t n) {
+    const uint32_t source = n == kAarSize ? u32_at(p + kAarSource) : 0;
+    return net::keys::is_actor_key(source) ? source : 0;
+}
+
+// The hit buff (CC_Push...) of that same blow. The game ties the two by their instance: all 610
+// captured restrictions of enemies came with one (pieza4-tambaleo.md §4.1), and without it there is
+// no stagger (live test R1). 1021 and 1023 are the damage.
+inline bool pairs(const Bytes& aar, const uint8_t* buff, size_t n) {
+    if (aar.size() != kAarSize || n != kBuffSize) return false;
+    const uint32_t instance = u32_at(aar.data() + kAarInstance), id = u32_at(buff + kBuffId);
+    return instance && instance == u32_at(buff + kBuffInstance) && u32_at(aar.data()) == u32_at(buff) &&
+           u32_at(aar.data() + kAarSource) == u32_at(buff + kBuffSource) && id != 1021 && id != 1023;
+}
+
+// The same stagger for another target, from another source. Both must have their size.
+inline void retarget(Bytes& aar, Bytes& buff, uint32_t target, uint32_t source, uint32_t instance,
+                     const std::optional<proto::Vec3>& source_pos, uint64_t server_ms) {
+    put(aar, 0, target);
+    put(aar, kAarInstance, instance);
+    put(aar, kAarSource, source);
+    put(buff, 0, target);
+    put(buff, kBuffInstance, instance);
+    put(buff, kBuffSource, source);
+    put(buff, kBuffHolder, target);
+    if (source_pos) {
+        const float xyz[3] = {source_pos->x, source_pos->y, source_pos->z};
+        put(buff, kBuffSourcePos, xyz);
+    }
+    if (server_ms) {
+        put(buff, kBuffServerMs, server_ms);
+        put(buff, kBuffServerMs2, server_ms);
+    }
+}
+
+// A layout checked on the game's real messages. After a patch moved the fields nothing
+// matches: said once, instead of blows that silently stop working (3840 to 4014).
+struct LayoutCheck {
+    static constexpr uint32_t kWrong = 5;
+    uint32_t wrong = 0;
+    bool right = false;
+    // True when it is time to say so: the first right one, or the last of kWrong with none right.
+    bool saw(bool ok) {
+        if (right) return false;
+        if (ok) return right = true;
+        return ++wrong == kWrong;
+    }
+};
+
+// ---- PlayerHit (proto::EventKind): u32 attacker copy | u32 action hash | i64 damage x1000 (0 =
+// unknown) | f32 how far from its attacker it caught the copy of the receiver, m (0 = no melee blow,
+// or unknown). Then, optionally, how the sender's own player reacts to that attack: u8 flags |
+// u16 size | AttackTargetAck | [restriction | hit buff, when it staggers].
+inline constexpr size_t kPlayerHitReach = 16;
+inline constexpr size_t kPlayerHitHead = 20;
+inline constexpr uint8_t kHasTemplates = 1, kStaggers = 2;
+struct Reaction {
+    Bytes ata, aar, buff;  // no aar and buff: it does not stagger
+};
+
+inline void put_reaction(Bytes& ev, const Reaction& r) {
+    ev.push_back(static_cast<uint8_t>(kHasTemplates | (r.aar.empty() ? 0 : kStaggers)));
+    ev.push_back(static_cast<uint8_t>(r.ata.size()));
+    ev.push_back(static_cast<uint8_t>(r.ata.size() >> 8));
+    for (const Bytes* b : {&r.ata, &r.aar, &r.buff}) ev.insert(ev.end(), b->begin(), b->end());
+}
+
+inline bool finite_vec3(const Bytes& b, size_t at) {
+    float f[3];
+    std::memcpy(f, b.data() + at, sizeof f);
+    return std::isfinite(f[0]) && std::isfinite(f[1]) && std::isfinite(f[2]);
+}
+
+// nullopt: none, or not the messages of our build (another version of the mod, garbage).
+inline std::optional<Reaction> read_reaction(const Bytes& ev) {
+    constexpr size_t kAt = kPlayerHitHead + 3;
+    if (ev.size() < kAt || !(ev[kPlayerHitHead] & kHasTemplates)) return std::nullopt;
+    const size_t n = ev[kPlayerHitHead + 1] | static_cast<size_t>(ev[kPlayerHitHead + 2]) << 8;
+    const bool staggers = (ev[kPlayerHitHead] & kStaggers) != 0;
+    if (ev.size() != kAt + n + (staggers ? kAarSize + kBuffSize : 0)) return std::nullopt;
+    const auto ata = ev.begin() + kAt, aar = ata + static_cast<ptrdiff_t>(n);
+    Reaction r{Bytes(ata, aar), {}, {}};
+    if (!is_attack_target(r.ata.data(), n) || !finite_vec3(r.ata, kAtaTargetPos) || !finite_vec3(r.ata, kAtaPoint)) {
+        return std::nullopt;
+    }
+    if (staggers) {
+        r.aar.assign(aar, aar + kAarSize);
+        r.buff.assign(aar + kAarSize, ev.end());
+    }
+    return r;
+}
+
+// ---- a blow waits for the playout delay of the copy that gives it, so it lands when its swing does on screen.
+struct DelayedBlows {
+    static constexpr uint64_t kLateMs = 1000;  // the co-op loop stood still meanwhile (a loading screen): too late to land
+    static constexpr size_t kMax = 128;
+    std::deque<std::pair<uint64_t, proto::GameEvent>> waiting;  // due when, the blow
+
+    void add(uint64_t due, const proto::GameEvent& ev) {
+        if (waiting.size() < kMax) waiting.emplace_back(due, ev);
+    }
+    std::vector<proto::GameEvent> take(uint64_t now) {
+        std::vector<proto::GameEvent> out;
+        for (; !waiting.empty() && waiting.front().first <= now; waiting.pop_front()) {
+            if (now - waiting.front().first < kLateMs) out.push_back(std::move(waiting.front().second));
+        }
+        return out;
+    }
+};
+
+// By the time a melee blow lands on our screen we are clearly out of its reach: it caught our copy at
+// `caught_m`, and arms and weapon reach some 4 m from an enemy's middle even when it stood closer.
+// Garbage in `caught_m` (the other side's) never makes a blow miss by itself.
+inline bool dodged(float caught_m, float now_m) {
+    return caught_m > 0 && now_m > std::max(caught_m, 2.0f) + 2.0f;
+}
+
+// A request of ours waits for the game's next message, at most 3 s (troc_sniffer.cpp), and is
+// answered just after: until then the HP we last saw may not count it.
+inline constexpr uint64_t kLandsMs = 3500;
+
+// ---- the other player's blows on a boss of ours (pendiente-jefes.md §2.5-2.6, §3 A.3): the stage
+// our game plays decides how the fight goes on and ends, so they only take HP, never the last of it.
+inline const char* boss_refusal(bool shared, bool cutscene, int64_t hp, bool invulnerable) {
+    if (!shared) return "it is a boss, and quests and bosses are not shared";
+    if (cutscene) return "it is a boss, and our game plays a cutscene";
+    if (hp < 0) return "it is a boss whose HP is not known yet (our own player has to hit it first)";
+    if (invulnerable) return "it is a boss that takes no damage now (our own last blows did none)";
+    return nullptr;
+}
+
+struct Boss {
+    static constexpr uint64_t kDryMs = 3000;
+
+    uint32_t dry = 0;       // our own player's blows in a row that took nothing off it...
+    uint64_t blow_ms = 0;   // ...the last one
+    int64_t strongest = 0;  // the most HP (x1000) one of ours took
+    std::deque<std::pair<uint64_t, int64_t>> sent;  // the other player's: when, HP x1000
+    uint64_t finish_ms = 0;  // when our finishing blow was last asked for
+
+    void our_blow(uint64_t now) { ++dry, blow_ms = now; }
+    void our_damage(int64_t hp) {
+        if (hp <= 0) return;
+        dry = 0;
+        strongest = std::max(strongest, hp);
+    }
+    // The request the other player's blow goes in by skips the game's own check for this. Two in a
+    // row: one alone is often a parry (1 blow in 5 of the captures did nothing).
+    bool invulnerable(uint64_t now) const { return dry >= 2 && now - blow_ms < kDryMs; }
+
+    // Our finishing blow takes all that is left: with one of theirs still on its way both would add up to the last
+    // HP. It waits for those, and theirs take nothing from now on, or its turn would never come while they strike.
+    bool may_finish(uint64_t now) {
+        finish_ms = now;
+        std::erase_if(sent, [&](const auto& s) { return now - s.first >= kLandsMs; });
+        return sent.empty();
+    }
+
+    // The whole HP one of their blows may take off it at `hp` (x1000). At 0 by that request it would be
+    // left stunned outside its stage, and the quest could hang: what may land at the same moment is
+    // left too, their blows still on their way and one of our own player's (a critical is x2).
+    int32_t take(int32_t damage, int64_t hp, uint64_t now) {
+        if (finish_ms && now - finish_ms < kLandsMs) return 0;
+        std::erase_if(sent, [&](const auto& s) { return now - s.first >= kLandsMs; });
+        int64_t spare = hp - 1000 - 2 * strongest;
+        for (const auto& s : sent) spare -= s.second;
+        const auto taken = static_cast<int32_t>(std::clamp<int64_t>(spare / 1000, 0, std::max(damage, 0)));
+        if (taken) sent.emplace_back(now, taken * int64_t{1000});
+        return taken;
+    }
+};
+
+// ---- finishing a normal enemy left at 1 HP: a hit of our own player's, a second one if it is
+// still alive, and only then the cheat kill, which gives no XP.
+enum class Finish { Wait, Hit, Cheat };
+inline constexpr uint32_t kFinishHits = 2;
+inline constexpr uint64_t kFinishTryMs = 300;  // for each: a death comes ~10 ms after its blow (127 captured)
+inline Finish next_finish(uint32_t hits_sent, uint64_t since_ms) {
+    if (since_ms < kFinishTryMs) return Finish::Wait;
+    return hits_sent < kFinishHits ? Finish::Hit : Finish::Cheat;
+}
+// Down to 1 HP is asked for once while it may still be on its way: twice adds up to 0, which leaves
+// the enemy stunned instead of dead. The hit after it may be repeated.
+struct DownToOne {
+    std::map<uint32_t, uint64_t> sent;  // enemy -> when
+
+    bool on_its_way(uint32_t enemy, uint64_t now) {
+        std::erase_if(sent, [&](const auto& s) { return now - s.second >= kLandsMs; });
+        return sent.contains(enemy);
+    }
+};
+// That last resort kills for good, whatever the game thinks: only an enemy still fighting us, or one
+// left stunned at 0 HP, and never one that a quest's stage placed, or may have: a death the stage did
+// not expect could hang the quest. Those stay at 1 HP for the next real blow. A quest places them by
+// sequences and by schedules (cd_seq_quest_crowman_boss_4000_dlc and ..._4000_schedule_dlc).
+inline bool may_cheat(const enemy_load::Origin& origin, bool stunned, bool fighting_us) {
+    using enemy_load::OriginKind;
+    if (origin.kind == OriginKind::Sequence || origin.kind == OriginKind::Unknown) return false;
+    if (origin.kind == OriginKind::Schedule && enemy_load::origin_class(origin.id) != 1) return false;
+    return stunned || fighting_us;
+}
+
+// ---- the other player's enemies' blows on our own player. The request they go in by never kills: the one that
+// takes our last HP leaves us at 0, alive. So each is judged on what those still on their way leave.
+struct OurHp {
+    static constexpr uint64_t kWindowMs = 1000;       // the blows of this long together take at most half our max HP
+    static constexpr uint64_t kLethalAfterMs = 5000;  // one kills only this soon after another, never alone
+
+    int64_t hp = -1, max = 0;  // x1000, as our server last told them; -1 and 0: not known
+    uint64_t zero_ms = 0;      // when it fell to 0
+    bool died = false;         // the game said so
+    std::deque<std::pair<uint64_t, int64_t>> sent;    // asked for and not answered yet: when, HP x1000
+    std::deque<std::pair<uint64_t, int64_t>> recent;  // their blows of the last second: when, HP x1000
+    uint64_t last_ms = 0;                             // the last of them
+
+    // `by_nobody`: no enemy did it, as in the answer to a request of ours. A fall may pass for one:
+    // then the next blow counts too little, and `corpse` is the net for that.
+    void told(int64_t now_hp, int64_t now_max, bool by_nobody, uint64_t now) {
+        if (by_nobody && now_hp < hp && !sent.empty()) sent.pop_front();
+        if (now_hp == 0 && hp != 0) zero_ms = now;
+        if (now_hp > 0) died = false;
+        hp = now_hp;
+        if (now_max > 0) max = now_max;
+    }
+    // Dead, or it is about to be said. At 0 HP and no death, whatever took us there, blows still count: they end it.
+    bool corpse(uint64_t now) const { return hp == 0 && (died || now - zero_ms < kFinishTryMs); }
+
+    int64_t left(uint64_t now) {
+        std::erase_if(sent, [&](const auto& s) { return now - s.first >= kLandsMs; });
+        int64_t rest = hp;
+        for (const auto& s : sent) rest -= s.second;
+        return rest;
+    }
+    // What a request may take of `loss`: never the last HP.
+    int64_t cut(int64_t loss, uint64_t now) {
+        return std::clamp<int64_t>(loss, 0, std::max<int64_t>(left(now) - 1000, 0));
+    }
+
+    struct Blow {
+        int64_t damage = 0;   // to ask for, x1000
+        bool lethal = false;  // and then the blow that kills
+    };
+    Blow take(int64_t damage, bool may_kill, uint64_t now) {
+        std::erase_if(recent, [&](const auto& r) { return now - r.first >= kWindowMs; });
+        int64_t room = max / 2;
+        for (const auto& r : recent) room -= r.second;
+        damage = std::min(damage, room);
+        const Blow blow{cut(damage, now),
+                        may_kill && damage >= left(now) && last_ms && now - last_ms < kLethalAfterMs};
+        last_ms = now;  // also when it took nothing: at 1 HP the next one must kill
+        if (blow.damage) recent.emplace_back(now, blow.damage);
+        return blow;
+    }
+};
+
+}  // namespace cdmp::hit_batch

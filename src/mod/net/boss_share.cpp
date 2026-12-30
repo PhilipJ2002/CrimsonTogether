@@ -1,0 +1,247 @@
+#include "mod/net/boss_share.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstring>
+#include <format>
+#include <mutex>
+#include <set>
+#include <utility>
+
+#include "common/boss_state.h"
+#include "common/enemy_load.h"
+#include "common/keys.h"
+#include "mod/game/offsets.h"
+#include "mod/log.h"
+#include "mod/net/guest_hits.h"
+#include "mod/net/local_capture.h"
+#include "mod/net/remote_puppet.h"
+#include "mod/net/share_state.h"
+#include "mod/net/troc_sniffer.h"
+#include "mod/render/hud.h"
+
+namespace cdmp::net {
+namespace {
+
+namespace off = game::build_4090;
+
+constexpr uint16_t kOpVaryHPAck = 2352;             // +0 actor | +4 stat | +8 u64 HP | +0x18 u64 max | +0x54 source
+constexpr uint16_t kOpOnPostBuffDamagedAck = 2517;  // +0 target | +4 attacker | +0x0C u64 damage x1000
+constexpr uint16_t kOpAttackTargetAck = 2692;       // +0 target | +4 attacker
+constexpr uint16_t kOpNotifyHandleDeadAck = 2664;   // +0 dead
+constexpr uint16_t kOpSetAvoidByCutSceneAck = 2648;  // u8 4 | u32 user | u64 stage | u8 1 start, 0 end
+constexpr uint16_t kOpStageBranchStateAck = 2602;   // u8 4 | u32 user | u64 stage | u32 new state
+constexpr uint16_t kOpDeleteSequencerAck = 3096;    // u32 user | u64 stage | u32 StageInfo key | u8 reason
+constexpr uint16_t kOpVaryStatCheatReq = 2657;      // u32 key | u32 stat | u8 mode | i32 delta | u8 | u8
+constexpr uint32_t kStatHP = 0x000F4240;
+constexpr uint8_t kRemovedLoading = 19, kRemovedFar = 25;
+constexpr uint64_t kNoticeAfterMs = 5000;  // a boss both of us have shows in one game first
+
+std::mutex g_mutex;
+boss::Fights g_fights{static_cast<uint32_t>(GetTickCount64()) ^ GetCurrentProcessId() * 2654435761u};
+// boss_fight_here() and boss_cutscene(): the game's own threads ask, every frame, and must not wait for us.
+std::atomic<uint64_t> g_fight_until{0}, g_cut_until{0};
+
+// Network thread.
+bool g_garbage_told = false;
+std::vector<boss::Bar> g_shown;
+uint64_t g_unseen_since = 0;
+
+template <class T>
+T read(const uint8_t* p) {
+    T v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+
+// g_mutex held. Our own boss's load. Only one that a stage placed: what else carries a boss's character
+// (the open world's uniques, a twin of ours) is shared as an enemy.
+void on_load(std::span<const uint8_t> load, uint64_t now) {
+    const auto head = enemy_load::read_head(load);
+    if (!head || head->owner || !keys::is_game_world_key(head->key) || !enemy_load::is_excluded_variant(head->variant)) return;
+    if (const auto stage = boss::stage_of(load)) {
+        std::string name = enemy_load::name(load);
+        if (name.find_first_not_of("? ") == std::string::npos) name.clear();  // in a language we cannot send
+        g_fights.on_load(head->key, stage->hash, head->variant, stage->id, std::move(name), now);
+        return;
+    }
+    static std::set<uint32_t> told;
+    if (told.size() < 64 && told.insert(head->variant).second) {
+        log::info("Boss: {} (character {}, 0x{:08X}) is of no stage we can read (origin '{}', {} B): not shared as a boss",
+                  enemy_load::name(load), head->variant, head->key, static_cast<char>(enemy_load::origin(load).kind),
+                  load.size());
+    }
+}
+
+// g_mutex held. `own`: our player's key, 0 if not known yet.
+void observe(uint16_t op, const uint8_t* p, size_t n, uint32_t own) {
+    const uint64_t now = GetTickCount64();
+    switch (op) {
+        case off::kOpActorLoadDataAck: return on_load({p, n}, now);
+        case off::kOpRemoveActorAck:
+            if (n < 10) return;
+            for (size_t i = 6; i + 4 <= n; i += 4) {
+                g_fights.on_removed(read<uint32_t>(p + i), now, p[5] == kRemovedLoading || p[5] == kRemovedFar);
+            }
+            return;
+        case kOpVaryHPAck: {
+            if (n != 92 || read<uint32_t>(p + 4) != kStatHP) return;
+            const uint32_t key = read<uint32_t>(p);
+            const int64_t hp = read<int64_t>(p + 8);
+            if (own && key == own && hp > 0) g_fights.on_own_up();
+            return g_fights.on_hp(key, hp, read<int64_t>(p + 0x18), own && read<uint32_t>(p + 0x54) == own, now);
+        }
+        case kOpOnPostBuffDamagedAck:
+            if (n >= 0x14 && own && read<uint32_t>(p + 4) == own) {
+                g_fights.on_receipt(read<uint32_t>(p), read<int64_t>(p + 0x0C), now);
+            }
+            return;
+        case kOpAttackTargetAck:
+            if (n >= 8 && own && read<uint32_t>(p) == own) g_fights.on_struck_us(read<uint32_t>(p + 4), now);
+            return;
+        case kOpNotifyHandleDeadAck: {
+            if (n != 19) return;
+            const uint32_t key = read<uint32_t>(p);
+            if (!own || key != own) return g_fights.on_dead(key, now);
+            return g_fights.on_own_death();
+        }
+        case kOpSetAvoidByCutSceneAck:
+            if (n >= 14 && p[0] == 4 && p[13] <= 1) g_fights.on_cutscene(read<uint64_t>(p + 5), p[13] == 1, now);
+            return;
+        case kOpStageBranchStateAck:
+            if (n >= 17 && p[0] == 4) g_fights.on_stage_step(read<uint64_t>(p + 5), now);
+            return;
+        case kOpDeleteSequencerAck: return g_fights.on_sequence_deleted({p, n}, now);
+        default: return;
+    }
+}
+
+bool take_hp(uint32_t key, int32_t hp) {
+    std::vector<uint8_t> packet(5 + 15);
+    const uint16_t size = 15;
+    const int32_t delta = -hp;
+    std::memcpy(packet.data(), &kOpVaryStatCheatReq, 2);
+    std::memcpy(packet.data() + 3, &size, 2);
+    std::memcpy(packet.data() + 5, &key, 4);
+    std::memcpy(packet.data() + 9, &kStatHP, 4);
+    std::memcpy(packet.data() + 14, &delta, 4);
+    return sniffer_inject_c2s(std::move(packet));
+}
+
+// The other player's bosses that we do not have. The guest sees a copy: a bar. The host sees nothing.
+void show(std::vector<boss::Bar> bars) {
+    const bool host = story_role() == StoryRole::Host;
+    const uint64_t now = GetTickCount64();
+    if (!host || bars.empty()) {
+        g_unseen_since = 0;
+        render::hud_notice(render::NoticeSlot::Boss, "", false);
+    } else if (!g_unseen_since) {
+        g_unseen_since = now;
+    } else if (now - g_unseen_since >= kNoticeAfterMs) {
+        const std::string& name = bars.front().name;
+        render::hud_notice(render::NoticeSlot::Boss,
+                           std::format("The other player is fighting {} of their own story: you cannot see it",
+                                       name.empty() ? "a boss" : name + ", a boss"),
+                           false, 15000);
+    }
+    if (host) bars.clear();
+    if (bars == g_shown) return;
+    g_shown = bars;
+    render::hud_set_bosses(std::move(bars));
+}
+
+}  // namespace
+
+void boss_set_hp_scale(float k) {
+    std::lock_guard lock(g_mutex);
+    g_fights.set_scale(k);
+}
+
+void boss_observe_s2c(const uint8_t* packet, size_t size) {
+    if (size < 5) return;
+    static bool was_loading = false;
+    const bool loading = sniffer_world_loading(), began = loading && !was_loading;
+    was_loading = loading;
+    const uint16_t op = read<uint16_t>(packet);
+    switch (op) {  // the rest (hundreds a second) without a lock
+        case off::kOpActorLoadDataAck:
+        case off::kOpRemoveActorAck:
+        case kOpVaryHPAck:
+        case kOpOnPostBuffDamagedAck:
+        case kOpAttackTargetAck:
+        case kOpNotifyHandleDeadAck:
+        case kOpSetAvoidByCutSceneAck:
+        case kOpStageBranchStateAck:
+        case kOpDeleteSequencerAck: break;
+        default:
+            if (!began) return;
+    }
+    const uint32_t own = capture_own_player_key();
+    std::vector<std::string> notes;
+    {
+        std::lock_guard lock(g_mutex);
+        if (began) g_fights.on_world_loading();
+        observe(op, packet + 5, size - 5, own);
+        g_fight_until = g_fights.fight_until(), g_cut_until = g_fights.cutscene_until();
+        notes = g_fights.take_notes();
+    }
+    for (const auto& note : notes) log::info("Boss: {}", note);
+}
+
+void boss_tick(bool in_world, uint32_t) {
+    std::vector<boss::Order> orders;
+    std::vector<boss::Bar> bars;
+    std::vector<std::string> notes;
+    const bool ready = in_world && !sniffer_world_loading() && !puppet_local_paused();
+    {
+        std::lock_guard lock(g_mutex);
+        const uint64_t now = GetTickCount64();
+        orders = g_fights.step(ready, now);
+        g_fight_until = g_fights.fight_until(), g_cut_until = g_fights.cutscene_until();
+        bars = g_fights.bars(now);
+        notes = g_fights.take_notes();
+    }
+    for (const auto& note : notes) log::info("Boss: {}", note);
+    for (const auto& o : orders) {
+        if (o.hp ? take_hp(o.key, o.hp) : guest_hits_finish(o.key)) continue;
+        std::lock_guard lock(g_mutex);
+        g_fights.order_refused(o);
+    }
+    show(std::move(bars));
+}
+
+std::optional<std::vector<uint8_t>> boss_take_outgoing() {
+    std::lock_guard lock(g_mutex);
+    return g_fights.take_message(GetTickCount64());
+}
+
+void boss_on_message(const std::vector<uint8_t>& bytes, uint32_t) {
+    auto reports = boss::decode(bytes);
+    if (!reports) {
+        if (!std::exchange(g_garbage_told, true)) log::warn("Boss: a message of {} bytes made no sense: ignored", bytes.size());
+        return;
+    }
+    std::lock_guard lock(g_mutex);
+    g_fights.on_message(std::move(*reports), GetTickCount64());
+}
+
+void boss_reset() {
+    {
+        std::lock_guard lock(g_mutex);
+        g_fights.on_link_lost();
+    }
+    g_garbage_told = false;
+    show({});
+}
+
+bool boss_cutscene() { return GetTickCount64() < g_cut_until; }
+
+bool boss_own_here(uint32_t variant) {
+    std::lock_guard lock(g_mutex);
+    return g_fights.own_here(variant, GetTickCount64());
+}
+
+bool boss_fight_here() { return GetTickCount64() < g_fight_until; }
+
+}  // namespace cdmp::net

@@ -1,0 +1,127 @@
+# Crimson Together
+
+Play **Crimson Desert** (PC, Steam) together with one friend. Each of you plays in your own save and
+sees the other as a character in your world. You fight the same enemies, and if you both want it,
+you share quests and boss fights.
+
+This is an unofficial, early test version, made for two friends and without support. Most of it has never been
+tried in the real game yet. Expect bugs, and do not use it with a save you cannot lose.
+
+## What you both need
+
+- Crimson Desert on Steam, version **1.0.0.4090**, on Windows 10 or 11. With any other version the mod
+  switches itself off and the game runs normally.
+- The **same version of this mod**. Take it from the same release.
+
+## Install and meet
+
+1. Download the zip from the newest release on this page, unpack it and open the launcher (`CrimsonTogether.exe`).
+   It finds the game and puts the mod in when you start. Windows may warn about an unknown publisher,
+   because the file is not signed.
+2. One of you chooses **Host a game** and sends the code to the other. The one who is less far in the
+   story should host.
+3. The other one chooses **Join a friend** and pastes the code.
+4. You are now both in the lobby. It shows whether your mod, game and settings fit together. Both
+   press **I am ready**, then the host presses **Start together**.
+5. Both load your save. You see each other once you are both in the world and near each other. If you
+   are far apart, travel to the same place.
+
+Always start the game from the launcher when you play together. Next time the same code still works.
+A plan for the first session: [docs/FIRST-EVENING.md](docs/FIRST-EVENING.md).
+
+## Sharing quests and boss fights
+
+This is **off** until you both turn it on, each in your own launcher under **Co-op settings**. It is new:
+**try it first on a save you can lose.**
+
+- It changes your own save. The mod first copies both save folders, and shares nothing before that
+  worked. In a brand-new game, save once, close the game and start it again.
+- **Who hosts?** The one who is less far in the story.
+- The host leads: quest steps the host does also count for the guest, not the other way round. Boss
+  fights count for both.
+- Changes count from the next start out of the launcher.
+
+## Getting an old save back
+
+The mod copies your save folder the first time you two connect after each start of the game. It keeps the
+newest five copies. Copies whose name starts with `before-sharing-` are never deleted: one is made when you
+begin to share quests, for the first time or again, and when there is a new save slot.
+
+1. Close the game.
+2. Press Windows+R, paste `%LOCALAPPDATA%\Pearl Abyss\CD` and press Enter.
+3. Rename the folder `save` to `save_broken`. Do not delete it.
+4. Open `save_crimson_together_backups` and copy the newest folder from before the trouble began. The name is the date
+   and time of the copy: `20261230-200001` is 30 December 2026, 20:00:01. Leave a folder that ends in
+   `.partial` alone, it is not complete.
+5. Go back to the `CD` folder, paste the copy there and rename it to `save`.
+6. Start the game and check that it is the right one. If not, close the game and repeat the steps with
+   another copy.
+
+If sharing quests was the problem, turn it off before you play on. This was not tried with Steam Cloud
+yet: if Steam asks which save to use, choose the one on this PC.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| F8 | Shows or hides the mod's panel |
+| Hold Mouse 4 | Talk (voice chat; another key can be chosen in the launcher) |
+| Hold E next to your friend | Revives them |
+| Ctrl+Backspace | Takes the item your friend threw away for you |
+| Ctrl+1 to Ctrl+4 | Short messages |
+| Ctrl+5 | Marks your spot on your friend's map |
+| Ctrl+6 | Race to that mark |
+| Ctrl+7, Ctrl+8, Ctrl+9 | Rock-paper-scissors, hunt, hide and seek |
+| Ctrl+- and Ctrl+= | Duel, fishing |
+| Ctrl+0 | Stops a game |
+| Ctrl+F7 | Host only: turns the copies of your enemies in the friend's world **off**, and on again |
+| Ctrl+F12 | Writes a numbered mark in the log, for when something odd happens |
+
+To give an item, throw it away next to your friend.
+
+## Known gaps
+
+- Only two players.
+- Only **Kliff** can be shown. While your friend plays another character, you see a marker only.
+- While one of you is in **another area** (a dungeon, a dream, a boss's own place), nothing of the world
+  is shared until you meet again.
+- While your friend rides, their character can freeze and reload.
+- Equipment, and items that do not stack, cannot be given.
+- After an update of the game the mod stays off until there is a new version of it.
+
+## If something is wrong
+
+- **No panel and no notices, but co-op works:** after a graphics crash the mod keeps its panel off. Delete
+  `CrimsonTogether_overlay_off.txt` in the game's `bin64` folder and start again.
+- **You do not find each other:** check that you both have the same version and the same code, and that the
+  guest used **Join a friend**.
+- **"Another mod's winmm.dll":** another mod uses the same loader file. Remove that mod first.
+- **Play alone without the mod, or take it out:** **Turn off** or **Remove** in the launcher, under
+  **This PC and help**.
+- **Ask for help:** use **Make a diagnose zip** in the launcher and send it to the friend who gave you this
+  mod.
+
+## Privacy
+
+What is sent, to whom and when: [PRIVACY.md](PRIVACY.md). When you play with a code, a relay server passes your
+encrypted game traffic on. That server does not belong to the makers of this version, and it sees the IP
+address of both of you.
+
+## Building it yourself
+
+You need Windows x64, Visual Studio 2022 (or its Build Tools) with "Desktop development with C++", and
+the .NET SDK for the launcher. `.\scripts\build.ps1` builds the mod and runs its tests,
+`.\scripts\package_release.ps1` makes the zip. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you change
+anything.
+
+## Credit and licence
+
+Crimson Together is free software under the **GNU General Public License version 3** ([LICENSE](LICENSE)), with
+**no warranty**. Whoever gets the mod also gets its source code: this repository. It is a modified version,
+changed since 30 December 2026, of CDMP 0.5.102 (Copyright (C) 2026 BreakNeck LLC), which was made from Crimson
+Desert Multiplayer (Copyright (C) 2026 ByJunter). What was changed, and by whom the rest was made:
+[CREDITS.md](CREDITS.md). The licences of the parts it uses: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+(In the zip these files end in `.txt`.)
+
+Crimson Desert and Pearl Abyss are trademarks of Pearl Abyss Corp. This mod is not affiliated with or
+endorsed by Pearl Abyss and contains no game files. Steam is a trademark of Valve Corporation.
