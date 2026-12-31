@@ -9,7 +9,7 @@
 // Offsets of the payload (build 1.0.0.2976): +2 u8 type | +3 u32 key |
 // +7 u32 owner | +0x14 control user | +0x18 variant | +0x1C faction |
 // +0x20 u32 n + UTF-16 name | ... T0 (first Transform, after the signature
-// 0C 00 | 8 x 00 | FF x 4 + 4) ... | last Transform: position (12 B) and
+// 0C 00 | 8 x 00 | FF x 4 and 1 to 3 u32) ... | last Transform: position (12 B) and
 // rotation (16 B) right before the scale (1, 1, 1) and FF x 8 | ... |
 // Hierarchy u16 m + m keys | u32 parent (actor+0xAC) | u16 n + n child keys
 // (actor+0xB0).
@@ -74,7 +74,23 @@ struct Origin {
     uint32_t sub = 0;  // element id, sequence id or camp slot
 };
 Origin origin(std::span<const uint8_t> load);
-// Offset of T0 in the load (the origin fields are relative to it), if found.
+// Where these fields are in the load (they moved with the builds); nullopt: no T0. The schedule is at t0 + 42 in all.
+struct OriginAt {
+    size_t t0 = 0;
+    size_t node = 0;   // u32 faction node | u16 slot. 0: not found
+    size_t stage = 0;  // u32 hash | u32 id | u32 serial of the sequence. 0: not found
+};
+std::optional<OriginAt> origin_at(std::span<const uint8_t> load);
+// The party (a camp's group) that an enemy's load puts it in; nullopt: none.
+struct PartyBlock {
+    size_t start = 0, end = 0;
+    uint64_t number = 0;
+    size_t members = 0, followers = 0;
+};
+std::optional<PartyBlock> find_party(std::span<const uint8_t> load, uint32_t own);
+// The party block of one that is in none, byte for byte: no group, no members, index -1.
+const std::vector<uint8_t>& solo_party();
+// T0 in the builds before 4090, for who reads the stage at T0 + 1043; 4090 has it elsewhere (origin_at).
 std::optional<size_t> t0_offset(std::span<const uint8_t> load);
 
 // Horizontal distance (the zone is a disk: x, z).
@@ -134,6 +150,12 @@ inline OriginKind identity_kind(uint64_t identity) { return static_cast<OriginKi
 // `rides[i]`: action i of the copy's kept list (oldest first) rides. Wait = its newest one rides: it waits,
 // with no action, for its next one on foot. Load = load it; `keep` says which (older riding ones go).
 enum class RideFilter { Load, Wait };
+// The riding ids alone do not tell: 0x26107D3C is wait_default, what every calm enemy on foot plays too, and taken for
+// riding it kept all of them from ever being loaded. A rider's action hangs from something (`parent`, 0 or all-FF =
+// nothing) that is not one of us nor another enemy (`person`: held, or in a fight).
+inline bool is_riding(bool riding_id, uint32_t parent, bool person) {
+    return riding_id && parent != 0 && parent != 0xFFFFFFFFu && !person;
+}
 inline RideFilter ride_filter(const std::vector<bool>& rides, std::vector<bool>& keep) {
     keep.assign(rides.size(), true);
     if (!rides.empty() && rides.back()) return RideFilter::Wait;

@@ -15,6 +15,7 @@
 #include <string>
 
 #include "common/copy_place.h"
+#include "common/enemy_copy_move.h"
 #include "common/enemy_load.h"
 #include "common/enemy_pos.h"
 #include "common/enemy_twin.h"
@@ -337,32 +338,33 @@ std::optional<uint32_t> pick_manual() {
 // sequence (hash + id), all relative to its first Transform T0. The copy goes
 // without one, like an ambient spawn. (Not the cause of the invisible
 // originals, copias-grupo-invisibles.md §6.7: that is the camp group.)
-// T0 from enemy_load (both builds' layouts, checked by the Transform's shape).
+// The places come from enemy_load (every build's layout, checked by the Transform's shape).
 // Its own 2976 search here took 3840's extra u32 for the position: with an
 // unrotated enemy (quat w = 1 where it read scale.x) it "found" schedule
 // 0x00013F80 and replace_all zeroed scale.z of the load's Transforms.
 int strip_spawn_identity(Bytes& load) {
-    const auto found = enemy_load::t0_offset(load);
-    if (!found) return -1;
-    const size_t t0 = *found;
-    auto at = [&](size_t off) { return t0 + off + 4 <= load.size() ? u32_at(load.data() + t0 + off) : 0u; };
+    const auto where = enemy_load::origin_at(load);
+    if (!where) return -1;
+    const enemy_load::Origin origin = enemy_load::origin(load);
     auto zero = [&](size_t off, size_t n) {
-        if (t0 + off + n <= load.size()) std::memset(load.data() + t0 + off, 0, n);
+        if (off + n <= load.size()) std::memset(load.data() + off, 0, n);
     };
-    int stripped = 0;
-    if (const uint32_t schedule = at(42)) {
-        replace_all(load, schedule, 0);  // also its copy in the sequence block
-        zero(46, 6);                     // element id, instance serial
-        stripped = 1;
-    } else if (const uint32_t seq = at(1043); seq && (at(1047) & 0xF0000000u) == 0x20000000u) {
-        replace_all(load, seq, 0);
-        zero(1047, 8);
-        stripped = 3;
-    } else if (at(390)) {
-        zero(390, 6);  // faction node + slot
-        stripped = 2;
+    switch (origin.kind) {
+        case enemy_load::OriginKind::Schedule:
+            replace_all(load, origin.id, 0);  // also its copy in the sequence block
+            zero(where->t0 + 46, 6);          // element id, instance serial
+            return 1;
+        case enemy_load::OriginKind::Sequence:
+            replace_all(load, origin.id, 0);
+            zero(where->stage + 4, 8);
+            return 3;
+        case enemy_load::OriginKind::FactionNode:
+            zero(where->node, 6);  // faction node + slot
+            return 2;
+        default:
+            // A named character always comes from a stage: one we did not find would stay in its copy.
+            return load[2] != 3 && !where->stage ? -1 : 0;
     }
-    return stripped;
 }
 
 // ---- a copy must name no actor but itself (copias-grupo-invisibles.md §6)
@@ -373,8 +375,6 @@ int strip_spawn_identity(Bytes& load) {
 // members as its children, which set Status+0x3B8 bit 2 on them (model alpha
 // 0) for good: the invisible originals of the live tests. The copy becomes a
 // solo enemy instead.
-
-bool is_key_shape(uint32_t v) { return keys::is_class(v, keys::kClassWorld) || keys::is_class(v, keys::kClassPlayer); }
 
 // Our network keys on the receiving side: never a real actor there.
 bool is_network_key(uint32_t v) {
@@ -403,51 +403,8 @@ uint32_t alloc_copy_key_locked() {
 }
 
 // The actor tail (parent +0xAC, children +0xB0, Hierarchy): common/enemy_load.h.
+using enemy_load::find_party;
 using enemy_load::parse_tail;
-
-struct PartyBlock {
-    size_t start = 0, end = 0;
-    uint64_t number = 0;
-    size_t members = 0, followers = 0;
-};
-
-// ClientPartyActorComponent (vf11 0x21D8020), anchored on the actor's own key
-// in its member list: u64 number (0x201_xxxxxxxx) | u32 leader | u32 | 12 B |
-// u8 | u32 n | n keys | u32 formation | u32 own index | u8 | u32 m | m keys | u32 leader.
-std::optional<PartyBlock> find_party(const Bytes& pl, uint32_t own) {
-    const size_t len = pl.size();
-    for (size_t pos = 8; pos + 4 <= len; ++pos) {
-        if (u32_at(pl.data() + pos) != own) continue;
-        for (size_t idx = 0; idx < 64; ++idx) {
-            if (pos < 4 * idx + 40) break;
-            const size_t start_s = pos - 4 * idx;
-            const uint32_t n = u32_at(pl.data() + start_s - 4);
-            if (!(idx < n && n <= 100)) continue;
-            const size_t e = start_s + 4 * n;
-            if (e + 13 > len || u32_at(pl.data() + e + 4) != idx) continue;
-            const uint32_t m = u32_at(pl.data() + e + 9);
-            if (m > 100 || e + 13 + 4 * m + 4 > len) continue;
-            const size_t start = start_s - 33;
-            uint64_t number;
-            std::memcpy(&number, pl.data() + start, 8);
-            if ((number >> 32) != 0x201 || !is_key_shape(u32_at(pl.data() + start + 8)) || pl[e + 8] > 1 ||
-                pl[start_s - 5] > 1) {
-                continue;
-            }
-            return PartyBlock{start, e + 13 + 4 * m + 4, number, n, m};
-        }
-    }
-    return std::nullopt;
-}
-
-// The party block of a solo NPC, byte for byte (once in each of the 764 solo
-// type-3 and 727 type-6 loads captured): no group, no members, index -1.
-const Bytes kSoloParty = [] {
-    Bytes b(50, 0);
-    b[28] = 0x01;                          // u8 Party+0x24
-    std::memset(b.data() + 37, 0xFF, 4);  // own index -1
-    return b;
-}();
 
 // CommonTargetActorComponent vf11: u32 | u32 | u32 n | n x 12 B | u64 | u32 | u32 +0x198
 // (the leader's key in a member; its own key in solos and leaders).
@@ -541,7 +498,8 @@ bool sanitize_load(Bytes& load, uint32_t copy, std::string& why) {
     if (auto pb = find_party(load, copy)) {
         party = std::format("party 0x{:X} ({} members, {} followers) removed", pb->number, pb->members, pb->followers);
         load.erase(load.begin() + pb->start, load.begin() + pb->end);
-        load.insert(load.begin() + pb->start, kSoloParty.begin(), kSoloParty.end());
+        const Bytes& solo = enemy_load::solo_party();
+        load.insert(load.begin() + pb->start, solo.begin(), solo.end());
     }
     // 3) Target+0x198 names the leader in a member: its own key instead
     const int target = tail->parent ? fix_target198(load, tail->parent, copy) : 0;
@@ -587,6 +545,16 @@ void map_field_locked(Bytes& v, size_t off, bool parent64) {
     } else {
         std::memset(v.data() + off, 0, 4);
     }
+}
+
+// Where a StartActionReq's MoveData begins (enemy_copy_move.h).
+constexpr size_t kActionMoveData = off::kActionParent - move_parent::kParent;
+
+// Caller holds g_mutex. A StartActionReq of our world that hangs from a mount (a load of type 5). Its copy has none and
+// must not get it (the game read the missing one: exe+0xBDC6F4); only here the action still says so.
+bool on_mount_locked(const uint8_t* action) {
+    const auto k = g_known.find(u32_at(action + off::kActionParent));
+    return k != g_known.end() && k->second == 5;
 }
 
 // Caller holds g_mutex. Maps a relayed message (payload, keys translated);
@@ -723,15 +691,23 @@ bool send_enemy(uint32_t key, const char* why, uint32_t epoch = 0) {
         log::info("Enemy relay: enemy 0x{:08X} NOT copied: {}", key, cleaned);
         return false;
     }
+    // Where it is now goes in its actions: its load and the actions are up to minutes old.
+    proto::Vec3 stands;
+    proto::Quat turn;
+    const bool placed = game::actor_world_transform(key, stands, turn) && !move_parent::near_origin(&stands.x);
+    const float here[7] = {stands.x, stands.y, stands.z, turn.x, turn.y, turn.z, turn.w};
     {
-        // Its recent actions, each mapped; those still naming our world go.
+        // Its recent actions, each mapped; those still naming our world go, and those on a mount.
         std::lock_guard lock(g_mutex);
         if (origin == 1) g_schedule_spawned.insert(key);
         Bytes kept;
         for (size_t at = 0; at + kStartActionReqSize <= action.size(); at += kStartActionReqSize) {
             Bytes one(action.begin() + at, action.begin() + at + kStartActionReqSize);
+            if (on_mount_locked(one.data())) continue;
             calm_pose_locked(one, key);
-            if (map_message_locked(kOpStartActionReq, one, copy)) kept.insert(kept.end(), one.begin(), one.end());
+            if (!map_message_locked(kOpStartActionReq, one, copy)) continue;
+            if (placed) enemy_copy::show(one, kActionMoveData, here, here + 3);
+            kept.insert(kept.end(), one.begin(), one.end());
         }
         action.swap(kept);
     }
@@ -904,11 +880,11 @@ std::string hex_of(const Bytes& v, size_t from, size_t n) {
 }
 
 // Every 30 s while the zone is on: why the persons loaded near us are not zone
-// enemies (counted by reason), and once the start and end of the nearest one
-// turned down, so a log shows what a new build moved in the load.
+// enemies (counted by reason, and by faction), and once for each reason (one is
+// "shared") the load of the nearest, so a log shows what a new build moved in it.
 uint64_t g_zone_reject_ms = 0;
 std::string g_zone_reject_last;
-bool g_zone_reject_dumped = false;
+std::set<std::string> g_zone_dumped;
 void zone_reject_log(float radius, const proto::Vec3& me, const enemy_load::ZoneRules& rules, uint64_t now) {
     if (now - g_zone_reject_ms < 30000) return;
     g_zone_reject_ms = now;
@@ -921,9 +897,7 @@ void zone_reject_log(float radius, const proto::Vec3& me, const enemy_load::Zone
     }
     std::map<std::string, int> why;
     int nearby = 0, yes = 0;
-    float best_d = 1e9f;
-    Bytes best;
-    std::string best_why;
+    std::map<std::string, std::pair<float, Bytes>> nearest;
     for (uint32_t key : keys) {
         const auto p = game::actor_world_position(key);
         if (!p) continue;
@@ -934,15 +908,15 @@ void zone_reject_log(float radius, const proto::Vec3& me, const enemy_load::Zone
         auto l = g_loads.find(key);
         if (l == g_loads.end()) continue;
         const auto c = enemy_load::zone_check(l->second, rules);
-        if (c.verdict != enemy_load::Verdict::No) {
-            ++yes;
-            continue;
-        }
-        ++why[c.why];
+        const bool shared = c.verdict != enemy_load::Verdict::No;
+        const uint32_t faction = l->second.size() >= 0x20 ? u32_at(l->second.data() + 0x1C) : 0;
+        if (shared) ++yes;
+        else ++why[std::format("{} (faction {})", c.why, faction)];
         // A hostile-looking one (a faction, not an animal or a civilian) is
         // the one worth seeing.
-        const bool factioned = l->second.size() >= 0x20 && u32_at(l->second.data() + 0x1C) != 0;
-        if (factioned && d < best_d) best_d = d, best = l->second, best_why = c.why;
+        if (!faction) continue;
+        auto& closest = nearest[shared ? "shared" : c.why];
+        if (closest.second.empty() || d < closest.first) closest = {d, l->second};
     }
     std::string text;
     for (const auto& [w, n] : why) text += std::format("{}{} x{}", text.empty() ? "" : ", ", w, n);
@@ -952,22 +926,24 @@ void zone_reject_log(float radius, const proto::Vec3& me, const enemy_load::Zone
         g_zone_reject_last = line;
         log::info("Enemy relay: zone check: {}", line);
     }
-    if (!g_zone_reject_dumped && !best.empty()) {
-        g_zone_reject_dumped = true;
-        const auto h = enemy_load::read_head(best);
-        const auto o = enemy_load::origin(best);
-        const auto t0 = enemy_load::t0_offset(best);
-        log::info("Enemy relay: nearest turned-down enemy \"{}\" ({:.0f} m, {} B, faction {}, variant {}, origin {} "
-                  "0x{:08X}/{}, T0 at {}): {}. Please report these lines.",
-                  enemy_load::name(best), best_d, best.size(), h ? h->faction : 0, h ? h->variant : 0,
-                  static_cast<char>(o.kind), o.id, o.sub, t0 ? static_cast<int64_t>(*t0) : -1, best_why);
-        log::info("Enemy relay: load head {}", hex_of(best, 0, 0x60));
-        if (t0) {
-            log::info("Enemy relay: load T0-24.. {}", hex_of(best, *t0 >= 24 ? *t0 - 24 : 0, 112));
-            log::info("Enemy relay: load T0+360.. {}", hex_of(best, *t0 + 360, 64));
-            log::info("Enemy relay: load T0+1010.. {}", hex_of(best, *t0 + 1010, 64));
+    for (const auto& [reason, one] : nearest) {
+        if (!g_zone_dumped.insert(reason).second) continue;
+        const auto& [d, load] = one;
+        const auto h = enemy_load::read_head(load);
+        const auto o = enemy_load::origin(load);
+        const auto at = enemy_load::origin_at(load);
+        log::info("Enemy relay: nearest enemy \"{}\" ({:.0f} m, {} B, faction {}, variant {}, origin {} 0x{:08X}/{}, "
+                  "T0 at {}, node at {}, stage at {}): {}. Please report these lines.",
+                  enemy_load::name(load), d, load.size(), h ? h->faction : 0, h ? h->variant : 0,
+                  static_cast<char>(o.kind), o.id, o.sub, at ? static_cast<int64_t>(at->t0) : -1, at ? at->node : 0,
+                  at ? at->stage : 0, reason);
+        log::info("Enemy relay: load head {}", hex_of(load, 0, 0x60));
+        // From the signature to past the stage; with no T0, the part of the load that has it.
+        const size_t from = at ? at->t0 - 26 : load.size() / 2;
+        for (size_t i = from; i < load.size() && i < from + (at ? 1500 : 4000); i += 500) {
+            log::info("Enemy relay: load +{} {}", i, hex_of(load, i, 500));
         }
-        log::info("Enemy relay: load end {}", hex_of(best, best.size() > 200 ? best.size() - 200 : 0, 200));
+        log::info("Enemy relay: load end {}", hex_of(load, load.size() > 200 ? load.size() - 200 : 0, 200));
     }
 }
 
@@ -988,6 +964,7 @@ struct ZonePick {
 };
 ZonePick pick_zone(const PartnerZone& z, const proto::Vec3& me) {
     std::vector<ZoneEnemy> loaded;
+    std::vector<uint32_t> refused;  // of the zone, but could not be copied (send_enemy)
     std::optional<proto::Vec3> guest;
     const uint64_t now = GetTickCount64();
     {
@@ -995,8 +972,12 @@ ZonePick pick_zone(const PartnerZone& z, const proto::Vec3& me) {
         guest = g_guest_at;
         const enemy_load::ZoneRules rules{z.caution, g_learnt_factions};
         for (const auto& [key, load] : g_loads) {
-            if (load.size() < 3 || load[2] != 3 || g_refused.count(key) || g_corpses.count(key)) continue;
+            if (load.size() < 3 || load[2] != 3 || g_corpses.count(key)) continue;
             if (!is_zone_enemy_locked(key, rules)) continue;
+            if (g_refused.count(key)) {
+                refused.push_back(key);
+                continue;
+            }
             const auto tail = parse_tail(load);
             loaded.push_back({key, tail && tail->parent ? tail->parent : key, g_sent.count(key) != 0,
                               fighting_locked(key, now)});
@@ -1010,12 +991,16 @@ ZonePick pick_zone(const PartnerZone& z, const proto::Vec3& me) {
         e.d_guest = guest ? enemy_load::flat_distance(*p, *guest) : e.d_host;
         out.all.push_back(e);
     }
-    const float r = zone_pick(out.all, z.radius);
+    float r = zone_pick(out.all, z.radius);
+    // The guest judges by the load alone and would hide its own of these too: it hides only nearer than the nearest.
+    for (uint32_t key : refused) {
+        if (const auto p = game::actor_world_position(key)) r = std::min(r, enemy_load::flat_distance(*p, me) - 2.0f);
+    }
     if (r < proto::kMinZoneRadius) {
         static std::atomic<uint64_t> told{0};
         if (told++ % 120 == 0) {
-            log::warn("Enemy relay: more than {} zone enemies within {:.0f} m: some the guest hides get no copy",
-                      kZoneMax, proto::kMinZoneRadius);
+            log::warn("Enemy relay: more than {} zone enemies within {:.0f} m, or one that cannot be copied: some the "
+                      "guest hides get no copy", kZoneMax, proto::kMinZoneRadius);
         }
     }
     out.radius = std::max(proto::kMinZoneRadius, r);
@@ -1452,7 +1437,7 @@ void enemy_observe_c2s(const uint8_t* packet, size_t size) {
     const uint32_t key = u32_at(packet + 5);
     std::lock_guard lock(g_mutex);
     // Copied already: relay it as it happens.
-    if (auto sent = g_sent.find(key); sent != g_sent.end()) {
+    if (auto sent = g_sent.find(key); sent != g_sent.end() && !(action && on_mount_locked(packet + 5))) {
         Bytes ev(2);
         std::memcpy(ev.data(), &op, 2);
         ev.insert(ev.end(), packet + 5, packet + size);
@@ -1628,7 +1613,8 @@ std::vector<proto::GameEvent> enemy_host_tick() {
         // turn relative to him. Skip impossible jumps (the copy holds still)
         // and log the raw numbers to confirm.
         const float dt = std::max<float>(static_cast<float>(now - last.ms), 66.0f) / 1000.0f;
-        if (last.has && dx * dx + dy * dy + dz * dz > (kMaxSpeed * dt) * (kMaxSpeed * dt) + 4.0f) {
+        if (move_parent::near_origin(&at.x) ||
+            (last.has && dx * dx + dy * dy + dz * dz > (kMaxSpeed * dt) * (kMaxSpeed * dt) + 4.0f)) {
             if (last.jumps_logged++ < 12) {
                 const auto me = my_position();
                 log::info("Enemy relay: enemy 0x{:08X} read at ({:.1f}, {:.1f}, {:.1f}), {:.1f} m from its last "
@@ -1810,7 +1796,7 @@ bool load_transform_ok(const Bytes& load) {
         std::memcpy(f, load.data() + i - 28, sizeof f);
         return sane_point(f[0], f[1], f[2]) && sane_rotation(f[3], f[4], f[5], f[6]);
     }
-    return true;  // none: the copy is placed by its first position sample
+    return true;  // none: puppet_spawn_enemy needs another place then
 }
 
 // The key fields of a message about `copy` may name only us, the other
@@ -1829,6 +1815,14 @@ void scrub_key_shaped(Bytes& v, size_t off, uint32_t copy, uint32_t own) {
     if (off + 4 > v.size()) return;
     const uint32_t k = u32_at(v.data() + off);
     if (keys::is_actor_key(k) && !allowed_key(k, copy, own)) std::memset(v.data() + off, 0, 4);
+}
+// A StartActionReq for `copy` as it came: a rider's, which its copy must not get. The sender leaves those out itself
+// (on_mount_locked); this is for a mount it did not know.
+bool rides(const uint8_t* a, uint32_t copy, uint32_t own) {
+    const uint32_t parent = u32_at(a + off::kActionParent);
+    return enemy_load::is_riding(puppet_is_ride_action(u32_at(a + 0x04)) || puppet_is_ride_action(u32_at(a + 0x08)) ||
+                                     puppet_is_ride_action(u32_at(a + off::kActionLowerNew)),
+                                 parent, allowed_key(parent, copy, own) || parent == proto::kSelfMarker);
 }
 // An enemy copy hangs from nothing (riders are not copied): no parent, not
 // even our copy of the other player's horse.
@@ -1923,13 +1917,11 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
     }
     // 12-09: a riding action needs the mount, which a copy never has (the game reads it: exe+0xBDC6F4).
     // 0.5.96: newest one riding -> it waits for one on foot; older riding ones are left out.
-    std::vector<bool> rides, keep;
+    std::vector<bool> riding, keep;
     for (size_t at = 0; at < action.size(); at += kStartActionReqSize) {
-        const uint8_t* a = action.data() + at;
-        rides.push_back(puppet_is_ride_action(u32_at(a + 0x04)) || puppet_is_ride_action(u32_at(a + 0x08)) ||
-                        puppet_is_ride_action(u32_at(a + off::kActionLowerNew)));
+        riding.push_back(rides(action.data() + at, copy, own));
     }
-    if (enemy_load::ride_filter(rides, keep) == enemy_load::RideFilter::Wait) {
+    if (enemy_load::ride_filter(riding, keep) == enemy_load::RideFilter::Wait) {
         why = "it is riding (its actions need the mount)";
         if (ride_wait) *ride_wait = true;
         return false;
@@ -2006,7 +1998,7 @@ void load_copy(WaitingCopy& w) {
         return;
     }
     Bytes actions = action, sent_load = load;
-    if (!puppet_spawn_enemy(w.copy, std::move(load), std::move(action))) return;
+    if (!puppet_spawn_enemy(w.copy, std::move(load), std::move(action), w.pos)) return;
     {
         ActionWatch watch;
         watch.actions = std::move(actions);
@@ -2066,6 +2058,18 @@ std::optional<proto::Vec3> spawn_place(const Bytes& spawn) {
         return proto::Vec3{f[0], f[1], f[2]};
     }
     return std::nullopt;
+}
+
+// Where the enemy stood when it was sent: its newest action says (send_enemy); else its load.
+std::optional<proto::Vec3> spawn_now(const Bytes& spawn) {
+    if (spawn_actions(spawn)) {
+        const Bytes newest(spawn.end() - static_cast<ptrdiff_t>(kStartActionReqSize), spawn.end());
+        float p[3], q[4];
+        if (enemy_copy::shown(newest, kActionMoveData, p, q) && sane_point(p[0], p[1], p[2])) {
+            return proto::Vec3{p[0], p[1], p[2]};
+        }
+    }
+    return spawn_place(spawn);
 }
 
 // Not before this client's game clock is trusted (the copy's first actions
@@ -2145,15 +2149,16 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
         for (const auto& s : enemy_pos::decode(ev.payload)) {
             const auto& f = s.at;
             if (!g_copies.count(s.copy)) {
-                // Waiting: where it is now decides when it may load.
-                if (!sane_point(f[0], f[1], f[2])) continue;
+                // Waiting: where it is now decides when it may load, and where.
+                if (!sane_point(f[0], f[1], f[2]) || move_parent::near_origin(f.data())) continue;
                 for (WaitingCopy& w : g_waiting) {
                     if (w.copy == s.copy) w.pos = proto::Vec3{f[0], f[1], f[2]};
                 }
                 continue;
             }
             // NaN, 1e30 or a non-rotation would reach the client's physics (H9).
-            if (!sane_point(f[0], f[1], f[2]) || !sane_rotation(f[3], f[4], f[5], f[6])) {
+            if (!sane_point(f[0], f[1], f[2]) || move_parent::near_origin(f.data()) ||
+                !sane_rotation(f[3], f[4], f[5], f[6])) {
                 if (log_turn(g_bad_pos_logged)) {
                     log::warn("Enemy relay: impossible position for copy 0x{:08X} dropped", s.copy);
                 }
@@ -2175,11 +2180,7 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
             // A waiting copy that came with no action: this one goes behind its
             // load, as if sent with it (check_spawn vets it); then it may load.
             // 0.5.96: a waiting rider's riding actions don't load it (it waits for one on foot).
-            if (req.size() >= off::kActionLowerNew + 4 &&
-                (puppet_is_ride_action(u32_at(req.data() + 0x04)) || puppet_is_ride_action(u32_at(req.data() + 0x08)) ||
-                 puppet_is_ride_action(u32_at(req.data() + off::kActionLowerNew)))) {
-                return;
-            }
+            if (rides(req.data(), u32_at(req.data()), capture_own_player_key())) return;
             for (WaitingCopy& w : g_waiting) {
                 if (w.copy != u32_at(req.data()) || spawn_actions(w.spawn)) continue;
                 w.spawn.insert(w.spawn.end(), req.begin(), req.end());
@@ -2194,9 +2195,7 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
         if (!g_copies.count(u32_at(req.data())) || !untranslate(req)) return;
         // 12-09 (LA Luka + Alice): a mounted NPC's riding action (lower 0x26107D3C) on its copy, which has no
         // horse here: the game read the missing mount (exe+0xBDC6F4 reading 0x4). Its copy keeps its last action.
-        if (op == kOpStartActionReq && req.size() >= off::kActionLowerNew + 4 &&
-            (puppet_is_ride_action(u32_at(req.data() + 0x04)) || puppet_is_ride_action(u32_at(req.data() + 0x08)) ||
-             puppet_is_ride_action(u32_at(req.data() + off::kActionLowerNew)))) {
+        if (op == kOpStartActionReq && rides(req.data(), u32_at(req.data()), capture_own_player_key())) {
             if (log_turn(g_ride_dropped_logged))
                 log::info("Enemy relay: riding action of copy 0x{:08X} left out (no mount copy here)", u32_at(req.data()));
             return;
@@ -2321,7 +2320,7 @@ void enemy_on_spawn(const std::vector<uint8_t>& bytes) {
         return;
     }
     const size_t actions = spawn_actions(bytes);  // the newest is the last
-    g_waiting.push_back({copy, bytes, {}, {}, 0, spawn_place(bytes),
+    g_waiting.push_back({copy, bytes, {}, {}, 0, spawn_now(bytes),
                          actions && aims_at_us(bytes.data() + 8 + n + (actions - 1) * kStartActionReqSize)});
     load_waiting();
 }
@@ -2440,7 +2439,7 @@ void enemy_tick() {
     enemy_kept_corpses_tick();
     remove_paced_tick();
     const uint64_t t = now_ms();
-    std::vector<uint32_t> wrong;
+    std::vector<uint32_t> wrong, lost;
     for (auto it = g_report_due.begin(); it != g_report_due.end();) {
         if (t < it->second) {
             ++it;
@@ -2454,10 +2453,12 @@ void enemy_tick() {
             it = g_report_due.erase(it);
             continue;
         }
-        const auto verdict = copy_place::judge(*at, place->second, kBadJumpM);
+        const auto here = g_copies.find(copy);
+        const proto::Vec3 put = here != g_copies.end() && here->second.pos ? *here->second.pos : place->second;
+        const auto verdict = copy_place::judge(*at, put, kBadJumpM);
         if (verdict == copy_place::Verdict::NotPlacedYet) {
             const int tries = ++g_report_tries[copy];
-            const float d = distance(*at, place->second);
+            const float d = distance(*at, put);
             if (tries < kNotPlacedTries) {
                 if (log_turn(g_not_placed_logged)) {
                     log::info("Enemy relay: copy 0x{:08X} not placed yet ({:.0f} m short, on the way from the map "
@@ -2469,15 +2470,25 @@ void enemy_tick() {
                 continue;
             }
             log::warn("Enemy relay: copy 0x{:08X} still not placed after {} looks ({:.0f} m short, on the way from "
-                      "the map origin); kept",
+                      "the map origin); removed, ours comes back",
                       copy, tries, d);
+            lost.push_back(copy);
         } else if (verdict == copy_place::Verdict::Elsewhere) {
             wrong.push_back(copy);
+        } else {
+            suppress_copy_placed(true);
         }
         g_report_tries.erase(copy);
         it = g_report_due.erase(it);
     }
+    // Every copy of 1.0.0.4090 that was looked at on the second evening (3) stayed at the map origin, and ours was
+    // hidden for it: nobody to see, on the spot where the other player fought.
+    for (uint32_t copy : lost) {
+        suppress_copy_placed(false);
+        remove_copy_paced(copy);
+    }
     for (uint32_t copy : wrong) {
+        suppress_copy_placed(false);
         const auto v = g_copy_variant.find(copy);
         const proto::Vec3 place = g_copy_place[copy];
         if (v != g_copy_variant.end() && v->second && g_bad_enemies.size() < kMaxBadEnemies) {

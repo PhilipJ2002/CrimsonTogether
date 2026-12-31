@@ -134,6 +134,40 @@ constexpr uint16_t kOpGameLoadingStartReqOwn = 3125;
 constexpr uint16_t kOpMoveFieldAck = 2998;
 constexpr uint16_t kOpLoadingFieldDataAck = 2538;
 std::atomic<uint32_t> g_area{0};
+// Every message of our own death and revive, in both directions, from the death until 10 s after we are up.
+struct LifeOp {
+    uint16_t op;
+    bool own_key;  // only when it names our player
+    const char* name;
+};
+constexpr LifeOp kLifeOps[] = {
+    {2664, true, "NotifyHandleDeadAck"}, {2326, true, "2326"}, {2563, true, "ReviveAck"}, {2858, false, "2858"},
+    {2534, false, "ReviveReq"}, {2937, false, "ReviveLoadingStartReq"}, {2985, false, "2985"}, {2207, false, "2207"},
+    {2996, false, "2996"}, {2876, false, "ReviveLoadingFailAck"}, {3096, false, "DeleteSequencerAck"},
+    {3125, false, "GameLoadingStartReq"}, {2471, false, "LoadingCompleteAck"},
+};
+void log_own_life(const char* way, uint16_t op, const uint8_t* packet, size_t size) {
+    const auto* known = std::find_if(std::begin(kLifeOps), std::end(kLifeOps), [&](const LifeOp& o) { return o.op == op; });
+    if (known == std::end(kLifeOps) || size < 5) return;
+    static uint64_t until = 0, from = 0;  // the writer thread only
+    static int lines = 0, stages = 0;
+    const uint64_t now = GetTickCount64();
+    if (known->own_key) {
+        const uint32_t own = capture_own_player_key();
+        const auto* key = reinterpret_cast<const uint8_t*>(&own);
+        const uint8_t* end = packet + size;
+        if (!own || std::search(packet + 5, end, key, key + 4) == end) return;
+    }
+    if (op == kOpNotifyHandleDeadAck) until = UINT64_MAX, from = now, lines = stages = 0;
+    if (now > until) return;
+    if (op == kOpReviveAckOwn || op == 2471) until = now + 10000;
+    if (lines >= 40 || (op == 3096 && ++stages > 10)) return;
+    ++lines;
+    std::string hex;
+    for (size_t i = 5; i < size && i < 5 + 32; ++i) hex += std::format("{:02X}", packet[i]);
+    log::info("Death: +{} ms {} {} {} ({} B) {}{}", now - from, way, op, known->name, size - 5, hex,
+              size > 5 + 32 ? "..." : "");
+}
 std::atomic<uint32_t> g_own_deaths{0}, g_own_revives{0}, g_own_self_revives{0};
 std::atomic<uint32_t> g_kills_ours{0}, g_kills_theirs_here{0};  // minigames.h hunting contest
 // Fishing contest (minigames.h, 0.5.73): a kept fish = AddItemToInventoryAck 2374, body +0 u8 4,
@@ -629,6 +663,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     pairs_observe_s2c(packet, size);
     uint16_t op = 0;
     if (size >= 5) std::memcpy(&op, packet, 2);
+    log_own_life("S>C", op, packet, size);
     if (op == kOpChangedEquipByQuickSlotAck && size == 5 + 6) {
         // u32 key | u16 weapon set: our player switched weapons from the quick
         // slots (no OtherEquipItemAck; capture 20261006-190309): our attacks change.
@@ -986,6 +1021,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     if (size < 5) return;
     uint16_t op = 0;
     std::memcpy(&op, packet, 2);
+    log_own_life("C>S", op, packet, size);
     if (op == kOpReviveLoadingStartReq || op == kOpGameLoadingStartReqOwn) ++g_own_self_revives;
     if (size < 5 + 4) return;
     proto::EventKind kind;

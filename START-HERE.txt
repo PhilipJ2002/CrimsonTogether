@@ -1,8 +1,8 @@
-CRIMSON TOGETHER 0.6.0 - first test
+CRIMSON TOGETHER 0.6.1 - test version
 Play Crimson Desert (Steam, version 1.0.0.4090) together with one friend.
 
 Unofficial, early test version without support. Not affiliated with or
-endorsed by Pearl Abyss. It has never been played in the real game yet.
+endorsed by Pearl Abyss. Version 0.6.1 has not been tried in the real game yet.
 Do not use it with a save you cannot lose.
 
 

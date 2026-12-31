@@ -26,8 +26,6 @@ bool sorted_has(const uint32_t (&table)[N], uint32_t v) {
     return std::binary_search(std::begin(table), std::end(table), v);
 }
 
-// 0C 00 | 8 x 00 | FF x 4, then 4 bytes, then T0 (unique in 5,332 of 5,332
-// captured loads; the same search as enemy_relay's strip_spawn_identity).
 // T0 = the Transform's position: f32 pos[3], quat[4], scale[3] = 1,1,1.
 bool transform_at(std::span<const uint8_t> load, size_t at) {
     if (at + 40 > load.size()) return false;
@@ -40,22 +38,68 @@ bool transform_at(std::span<const uint8_t> load, size_t at) {
     return n2 >= 0.81f && n2 <= 1.21f && f[7] == 1.0f && f[8] == 1.0f && f[9] == 1.0f;
 }
 
-// Build 2976: T0 right at signature + 18. Build 3840 put one more u32 there
-// (tester's 11-28 dump: "920010B0" then the Transform), so T0 is signature + 22
-// and the 2976 origin offsets read the scale ("schedule 0x00013F80" = the
-// bytes 80 3F 01 00) and every enemy was "origin not allowed". The Transform's
-// shape decides which; neither = no T0 (a wrong T0 is worse than none: the
-// sender zeroes the schedule fields it finds there).
-std::optional<size_t> find_t0(std::span<const uint8_t> load) {
+// The signature 0C 00 | 8 x 00 | FF x 4 (unique in 5,332 of 5,332 captured
+// loads), a few u32, then T0. Build 2976: T0 at signature + 18. Build 3840 put
+// one more u32 there (tester's 11-28 dump: "920010B0" then the Transform):
+// + 22, and the 2976 origin offsets read the scale ("schedule 0x00013F80" = the
+// bytes 80 3F 01 00) and every enemy was "origin not allowed". Build 4090 has
+// one more again (its AI component's load reader exe+0x2382B90 calls 0x18369B0
+// before the Transform, 3549's exe+0x222A8B0 does not): + 26 (seen in a load
+// of the second evening), and every enemy was "no T0". The Transform's shape
+// decides which; none = no T0 (a wrong T0 is worse than none: the sender zeroes
+// the schedule fields it finds there).
+struct T0 {
+    size_t at = 0;
+    bool b4090 = false;
+};
+std::optional<T0> find_t0(std::span<const uint8_t> load) {
     static const uint8_t kSig[14] = {0x0C, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
     for (size_t i = 0x24; i + sizeof kSig + 18 + 40 <= load.size(); ++i) {
         if (std::memcmp(load.data() + i, kSig, sizeof kSig) != 0) continue;
-        for (size_t extra : {size_t{0}, size_t{4}}) {
-            if (transform_at(load, i + 18 + extra)) return i + 18 + extra;
+        // The farthest first: read too early, an unrotated one's w passes for its scale.
+        for (size_t extra : {size_t{8}, size_t{4}, size_t{0}}) {
+            if (transform_at(load, i + 18 + extra)) return T0{i + 18 + extra, extra == 8};
         }
         return std::nullopt;  // the signature is unique: no other place to look
     }
     return std::nullopt;
+}
+
+// Build 4090, from the same reader: T0+40 to +53 as before | +67 u32 n and n x 4 B | +111 u8: 1 = a block of 229
+// bytes follows, with u32 n and n x 4 B at +196, u32 n and n x 217 B at +324 | u32 faction node (looked up in
+// FactionNodeSpawnInfo) | u32 (the slot, going by 2976's order) | ... at least 252 bytes more of the AI block.
+// The offsets are those with empty lists; each list moves what follows it.
+OriginAt fields_4090(std::span<const uint8_t> load, size_t t0) {
+    OriginAt at{t0, 0, 0};
+    size_t moved = t0;
+    // False when the list cannot be one: what follows it is not looked for.
+    const auto list = [&](size_t off, size_t each) {
+        if (moved + off + 4 > load.size()) return false;
+        const uint32_t n = u32_at(load.data() + moved + off);
+        if (n > load.size() / each) return false;
+        moved += n * each;
+        return true;
+    };
+    if (!list(67, 4) || moved + 112 > load.size()) return at;
+    const bool block = load[moved + 111] != 0;
+    if (block && (!list(196, 4) || !list(324, 217))) return at;
+    const size_t node = moved + (block ? 341 : 112);
+    if (node + 8 > load.size()) return at;
+    at.node = node;
+    // The stage: its component comes after others whose readers are protected, so its place is not known and it
+    // is looked for: a name's hash, then an ambient stage's id 0x2000xxxx. In 2976 it was some 400 bytes after
+    // the AI block; twice that is searched, up to the component of the last Transform (51 bytes of it come first),
+    // whose coordinates can look like an id. Something else taken for one only keeps that enemy from being shared.
+    const size_t from = node + 260;
+    const auto last = last_transform(load);
+    const size_t end = std::min(from + 800, last && last->at > 51 ? last->at - 51 : load.size());
+    for (size_t i = from; i + 12 <= end; ++i) {
+        const uint32_t hash = u32_at(load.data() + i);
+        if (u32_at(load.data() + i + 4) >> 16 != 0x2000 || hash < 0x10000 || hash == 0xFFFFFFFF) continue;
+        at.stage = i;
+        break;
+    }
+    return at;
 }
 
 }  // namespace
@@ -171,19 +215,71 @@ bool cut_ties(std::vector<uint8_t>& load, const std::set<uint32_t>& gone) {
     return true;
 }
 
-std::optional<size_t> t0_offset(std::span<const uint8_t> load) { return find_t0(load); }
+// ClientPartyActorComponent (4090: reader exe+0x2517270), found by the actor's
+// own key in its member list: u64 number (0x201_xxxxxxxx) | u32 leader | u32 |
+// 12 B | u8 | u32 n | n keys | 3 x {u32 formation | u32 own index | u32 m |
+// m keys | u32 leader}. 2976 had one of the last part, with a u8 in it.
+std::optional<PartyBlock> find_party(std::span<const uint8_t> pl, uint32_t own) {
+    const size_t len = pl.size();
+    for (size_t pos = 33; pos + 4 <= len; ++pos) {
+        if (u32_at(pl.data() + pos) != own) continue;
+        for (size_t idx = 0; idx < 64 && pos >= 4 * idx + 33; ++idx) {
+            const size_t keys_at = pos - 4 * idx, start = keys_at - 33;
+            const uint32_t n = u32_at(pl.data() + keys_at - 4);
+            if (!(idx < n && n <= 100)) continue;
+            uint64_t number;
+            std::memcpy(&number, pl.data() + start, 8);
+            if ((number >> 32) != 0x201 || !is_key_shape(u32_at(pl.data() + start + 8)) || pl[start + 28] > 1) continue;
+            PartyBlock b{start, keys_at + 4 * size_t{n}, number, n, 0};
+            bool ours = false, ok = true;
+            for (int part = 0; part < 3 && ok; ++part) {
+                ok = b.end + 16 <= len;
+                if (!ok) break;
+                ours = ours || u32_at(pl.data() + b.end + 4) == idx;
+                const uint32_t m = u32_at(pl.data() + b.end + 8);
+                b.followers += m;
+                b.end += 16 + 4 * size_t{m};
+                ok = m <= 100 && b.end <= len;
+            }
+            if (ok && ours) return b;
+        }
+    }
+    return std::nullopt;
+}
+
+const std::vector<uint8_t>& solo_party() {
+    static const std::vector<uint8_t> solo = [] {
+        std::vector<uint8_t> b(81, 0);
+        b[28] = 0x01;                                                                 // u8 Party+0x24
+        for (size_t part = 33; part < 81; part += 16) std::memset(b.data() + part + 4, 0xFF, 4);  // own index -1
+        return b;
+    }();
+    return solo;
+}
+
+std::optional<OriginAt> origin_at(std::span<const uint8_t> load) {
+    const auto t0 = find_t0(load);
+    if (!t0) return std::nullopt;
+    return t0->b4090 ? fields_4090(load, t0->at) : OriginAt{t0->at, t0->at + 390, t0->at + 1043};
+}
+
+std::optional<size_t> t0_offset(std::span<const uint8_t> load) {
+    const auto t0 = find_t0(load);
+    return t0 && !t0->b4090 ? std::optional(t0->at) : std::nullopt;
+}
 
 Origin origin(std::span<const uint8_t> load) {
-    const auto t0 = find_t0(load);
-    if (!t0) return {};
-    auto at = [&](size_t off) { return *t0 + off + 4 <= load.size() ? u32_at(load.data() + *t0 + off) : 0u; };
-    if (const uint32_t schedule = at(42)) return {OriginKind::Schedule, schedule, at(46)};
-    if (const uint32_t seq = at(1043); seq && (at(1047) & 0xF0000000u) == 0x20000000u) {
-        return {OriginKind::Sequence, seq, at(1047) & 0xFFFFu};
+    const auto o = origin_at(load);
+    if (!o) return {};
+    auto at = [&](size_t off) { return off + 4 <= load.size() ? u32_at(load.data() + off) : 0u; };
+    if (const uint32_t schedule = at(o->t0 + 42)) return {OriginKind::Schedule, schedule, at(o->t0 + 46)};
+    if (const uint32_t seq = o->stage ? at(o->stage) : 0; seq && (at(o->stage + 4) & 0xF0000000u) == 0x20000000u) {
+        return {OriginKind::Sequence, seq, at(o->stage + 4) & 0xFFFFu};
     }
-    if (const uint32_t node = at(390); node && *t0 + 396 <= load.size()) {
+    if (const uint32_t node = o->node ? at(o->node) : 0;
+        node && node != 0xFFFFFFFF && o->node + 6 <= load.size()) {
         uint16_t slot;
-        std::memcpy(&slot, load.data() + *t0 + 394, 2);
+        std::memcpy(&slot, load.data() + o->node + 4, 2);
         return {OriginKind::FactionNode, node, slot};
     }
     return {OriginKind::None, 0, 0};

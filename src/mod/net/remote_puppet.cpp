@@ -20,6 +20,7 @@
 #include <safetyhook.hpp>
 
 #include "common/character_no.h"
+#include "common/enemy_copy_move.h"
 #include "common/equip_state.h"
 #include "common/inject_clock.h"
 #include "common/key_context.h"
@@ -2114,6 +2115,34 @@ std::optional<proto::Vec3> puppet_take_reload_at() {
     return at;
 }
 void puppet_request_reload() { g_reload_request = true; }
+
+// Each enemy copy's latest place (position, rotation; unshifted): its own actions carry positions near IT, which
+// shift_x_if_near_sender must recognise, and one that names no place is put here.
+std::map<uint32_t, std::array<float, 7>> g_enemy_at;
+
+// Where a copy's action shows it: at the action's own place, unless that is a record (not `live`: up to minutes old)
+// or no place in the world; then where the copy last was. False: neither is known.
+bool place_enemy_action(const Bytes& req, Bytes& ack, bool live) {
+    const uint32_t key = u32_at(req, 0);
+    float at[7];
+    const bool own = enemy_copy::shown(req, kActionMoveData, at, at + 3) &&
+                     sane_pos(req, kActionMoveData + enemy_copy::kShownPos);
+    if (!own || !live) {
+        const auto moved = g_enemy_at.find(key);
+        const auto put = g_last_world.find(key);
+        if (moved != g_enemy_at.end()) {
+            std::memcpy(at, moved->second.data(), sizeof at);
+        } else if (put != g_last_world.end()) {
+            std::memcpy(at, put->second.data(), 12);
+            if (!sane_quat(req, kActionMoveData + enemy_copy::kShownRot)) at[3] = at[4] = at[5] = 0.0f, at[6] = 1.0f;
+        } else if (!own) {
+            return false;
+        }
+    }
+    at[0] += g_offset_x;
+    return enemy_copy::place(ack, kActionMoveData + kAck, at, at + 3);
+}
+
 int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t due_ms) {
     // They are its pose, not movement: all stamped "now" on this client's game
     // clock. Their recorded times are the sender's, up to minutes old or ahead
@@ -2144,7 +2173,6 @@ int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t 
             // may be stale or relative. They are the copy's pose: put them where
             // the copy is.
             if (place) {
-                const size_t base = kActionMoveData + kAck;
                 if (described < 12) {
                     ++described;
                     float w[3], l[3];
@@ -2157,12 +2185,9 @@ int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t 
                               l[2], u32_at(one, off::kActionTarget), u32_at(one, off::kActionLowerNew), (*place)[0],
                               (*place)[1], (*place)[2]);
                 }
-                if (base + move_parent::kEnd <= ack->size()) {
-                    std::memcpy(ack->data() + base + move_parent::kWorldPos, place->data(), 12);
-                    move_parent::flatten(*ack, base, place->data());
-                }
                 g_last_world[key] = *place;
             }
+            if (!place_enemy_action(one, *ack, /*live=*/false)) continue;
             enqueue_at(make_packet(off::kOpStartActionAck, *ack), due_ms ? due_ms : steady_ms(), /*movement=*/false);
             ++with_action;
         }
@@ -2170,7 +2195,8 @@ int puppet_enemy_start_actions(const std::vector<uint8_t>& action_req, uint64_t 
     return with_action;
 }
 
-bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vector<uint8_t> action_req) {
+bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vector<uint8_t> action_req,
+                        const std::optional<proto::Vec3>& now_at) {
     // Every copy of its position moves by the puppet offset (found from the
     // last Transform, as for the horse).
     static const uint8_t kMarker[20] = {0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x80, 0x3F, 0x00, 0x00,
@@ -2178,14 +2204,16 @@ bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vecto
     int copies = 0;
     float pos[3] = {NAN, NAN, NAN};
     float orig[3] = {NAN, NAN, NAN};
+    // The load says where the sender's game first saw it, up to 72 m from where it stands by now.
+    if (now_at) orig[0] = now_at->x, orig[1] = now_at->y, orig[2] = now_at->z;
     float rot[4] = {0, 0, 0, 1};
     for (size_t i = load.size() - sizeof kMarker; i > 28; --i) {
         if (std::memcmp(load.data() + i, kMarker, sizeof kMarker) != 0) continue;
         uint8_t old_pos[12];
         std::memcpy(old_pos, load.data() + i - 28, sizeof old_pos);
-        std::memcpy(orig, old_pos, sizeof orig);
+        if (!now_at) std::memcpy(orig, old_pos, sizeof orig);
         std::memcpy(rot, load.data() + i - 16, sizeof rot);
-        std::memcpy(pos, old_pos, sizeof pos);
+        std::memcpy(pos, orig, sizeof pos);
         pos[0] += g_offset_x;
         for (size_t j = 0; j + 12 <= load.size(); ++j) {
             if (std::memcmp(load.data() + j, old_pos, 12) == 0) {
@@ -2200,12 +2228,12 @@ bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vecto
     // Its place is its last real position before anything moves it: an action
     // or a Move that reads at the map origin then puts the copy there instead
     // (settle_parent), from its very first sample.
-    if (std::isfinite(orig[0]) && std::isfinite(orig[1]) && std::isfinite(orig[2]) &&
-        !move_parent::near_origin(orig)) {
-        g_last_world[copy_key] = {orig[0], orig[1], orig[2]};
-    } else {
-        g_last_world.erase(copy_key);
+    if (!std::isfinite(orig[0]) || !std::isfinite(orig[1]) || !std::isfinite(orig[2]) ||
+        move_parent::near_origin(orig)) {
+        log::warn("Enemy relay: copy 0x{:08X} not loaded: nothing says where it stands", copy_key);
+        return false;
     }
+    g_last_world[copy_key] = {orig[0], orig[1], orig[2]};
     enqueue_at(make_packet(off::kOpActorLoadDataAck, load), now, /*movement=*/false);
     // Its recent actions, oldest first, right behind the load (one per action
     // layer at least; see enemy_relay.cpp). These may reach the game before
@@ -2217,20 +2245,13 @@ bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vecto
     // 12-04 (administrator-94, every live log 0.5.2..0.5.15): copies placed by
     // this Move went to the map origin 224 times (42 placed); the 13 queued with
     // NO move all placed (their position samples from enemy_relay place them).
-    // It is the other player's Move with its own timestamp and the rest of its
-    // state; puppet_enemy_move sets the enemy's. Off (g_enemy_placing_move).
+    // Why: it left the place the game shows zero (enemy_copy_move.h). The load
+    // places the copy, so it stays off (g_enemy_placing_move).
     bool with_move = false;
-    if (g_enemy_placing_move && g_last_move.size() == off::kMoveReqSize && std::isfinite(orig[0])) {
+    if (g_enemy_placing_move && g_last_move.size() == off::kMoveReqSize) {
         Bytes m = g_last_move;
         std::memcpy(m.data() + 0x00, &copy_key, 4);
-        std::memcpy(m.data() + 0x04, orig, 12);
-        std::memcpy(m.data() + 0x10, rot, 16);
-        std::memcpy(m.data() + 0x4C, orig, 12);  // Path.local = world, no parent
-        std::memcpy(m.data() + 0x58, rot, 16);
-        const float one[3] = {1.0f, 1.0f, 1.0f};
-        std::memcpy(m.data() + 0x68, one, sizeof one);
-        std::memset(m.data() + off::kMoveParent, 0xFF, 8);
-        std::memset(m.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
+        enemy_copy::place(m, 0, orig, rot);
         float ref[3];
         std::memcpy(ref, g_ref_pos, sizeof ref);  // the sender's reference stays
         auto ack = move_ack(m);
@@ -2247,31 +2268,19 @@ bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vecto
     return true;
 }
 
-// Each enemy copy's latest (unshifted) position: its own actions carry
-// positions near IT, which shift_x_if_near_sender must recognise.
-std::map<uint32_t, std::array<float, 3>> g_enemy_pos;
-
 void puppet_enemy_move(uint32_t copy_key, uint64_t ts, const proto::Vec3& pos, const proto::Quat& rot,
                        int64_t ts_shift_ms, uint64_t delay_ms) {
     if (g_last_move.size() != off::kMoveReqSize) return;
     Bytes m = g_last_move;
-    const float p[3] = {pos.x, pos.y, pos.z};
-    const float q[4] = {rot.x, rot.y, rot.z, rot.w};
+    std::array<float, 7> at = {pos.x, pos.y, pos.z, rot.x, rot.y, rot.z, rot.w};
     std::memcpy(m.data() + 0x00, &copy_key, 4);
-    std::memcpy(m.data() + 0x04, p, sizeof p);
-    std::memcpy(m.data() + 0x10, q, sizeof q);
-    std::memcpy(m.data() + 0x4C, p, sizeof p);  // Path.local = world, no parent
-    std::memcpy(m.data() + 0x58, q, sizeof q);
-    const float one[3] = {1.0f, 1.0f, 1.0f};
-    std::memcpy(m.data() + 0x68, one, sizeof one);
-    std::memset(m.data() + off::kMoveParent, 0xFF, 8);
-    std::memset(m.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
+    enemy_copy::place(m, 0, at.data(), at.data() + 3);
     std::memcpy(m.data() + off::kMoveTs, &ts, 8);
     // Its first steps wait the whole delay, and never less than 200 ms: a copy was seen to exist 155 ms after its
     // load (ropa-al-desmontar.md), a step for one that is not there is lost, and an enemy that stands still sends
     // the next a second later.
     static std::map<uint32_t, uint64_t> first_due;
-    if (g_enemy_pos.insert_or_assign(copy_key, std::array{p[0], p[1], p[2]}).second) {
+    if (g_enemy_at.insert_or_assign(copy_key, at).second) {
         first_due[copy_key] = steady_ms() + std::max<uint64_t>(delay_ms, 200);
     }
     float ref[3];
@@ -2283,7 +2292,10 @@ void puppet_enemy_move(uint32_t copy_key, uint64_t ts, const proto::Vec3& pos, c
     // other player's (a menu or a loading screen replayed seconds of enemy
     // positions at once, analisis-ia2/P2 §5, P5 §6.4). Its actions are not.
     const uint64_t due = std::max(steady_ms() + move_hold_for(delay_ms), first_due[copy_key]);
-    if (ack) enqueue_at(make_packet(off::kOpMoveActorAck, *ack), due, /*movement=*/true);
+    at[0] += g_offset_x;
+    if (ack && enemy_copy::place(*ack, 0, at.data(), at.data() + 3)) {
+        enqueue_at(make_packet(off::kOpMoveActorAck, *ack), due, /*movement=*/true);
+    }
 }
 
 void puppet_enemy_action(uint16_t req_op, const std::vector<uint8_t>& req, int64_t ts_shift_ms,
@@ -2293,7 +2305,7 @@ void puppet_enemy_action(uint16_t req_op, const std::vector<uint8_t>& req, int64
     std::memcpy(&key, req.data(), 4);
     float ref[3];
     std::memcpy(ref, g_ref_pos, sizeof ref);
-    if (auto it = g_enemy_pos.find(key); it != g_enemy_pos.end()) {
+    if (auto it = g_enemy_at.find(key); it != g_enemy_at.end()) {
         std::memcpy(g_ref_pos, it->second.data(), sizeof ref);
     }
     g_ts_shift = ts_shift_ms;
@@ -2301,6 +2313,7 @@ void puppet_enemy_action(uint16_t req_op, const std::vector<uint8_t>& req, int64
     uint16_t op = 0;
     if (req_op == off::kOpStartActionReq) {
         ack = start_action_ack(req);
+        if (ack && !place_enemy_action(req, *ack, /*live=*/true)) ack.reset();
         op = off::kOpStartActionAck;
     } else if (req_op == off::kOpRotateActorReq) {
         ack = rotate_ack(req);
@@ -2311,7 +2324,7 @@ void puppet_enemy_action(uint16_t req_op, const std::vector<uint8_t>& req, int64
 }
 
 void puppet_remove_actor(uint32_t key) {
-    g_enemy_pos.erase(key);
+    g_enemy_at.erase(key);
     g_last_world.erase(key);  // a later copy may get the same key
     Bytes payload = {0x04, 0x00, 0x00, 0x00, 0x00, 0x15, 0, 0, 0, 0};
     std::memcpy(payload.data() + 6, &key, 4);

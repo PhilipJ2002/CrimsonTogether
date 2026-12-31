@@ -37,7 +37,7 @@
             </l:Row>
             <l:Row l:Ui.Ground="ground-rest-640x52-73" MinHeight="52" Margin="0,5,0,0" Title="Revive your partner">
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock Style="{StaticResource RowNote}" Text="Hold E" />
+                    <TextBlock Style="{StaticResource RowNote}" Text="Hold E, or A / cross on a controller" />
                     <CheckBox x:Name="PartnerRevive" IsChecked="{Binding Settings.PartnerRevive, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Revive your partner" Margin="12,0,0,0" />
                 </StackPanel>
             </l:Row>

@@ -182,10 +182,15 @@ private:
     bool revive_on_ = true;
     revive::DeadSide revive_dead_;
     revive::Reviver reviver_;
+    revive::Rescue rescue_;
+    uint32_t down_hint_ms_ = 0;   // when we were last told about the button; 0 = not this time
+    bool both_down_told_ = false;
+    uint32_t death_diag_ms_ = 0;  // the death scene is logged once more then
     uint32_t life_deaths_ = 0, life_revives_ = 0, life_self_ = 0;
     bool life_seeded_ = false;
-    uint32_t revive_hint_ms_ = 0;
     void update_revive(bool connected, uint32_t now_ms);
+    void rescue_ourselves(bool connected, bool held, uint32_t now_ms);
+    bool request_get_up(uint32_t now_ms);
     void on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms);
     // Quests and boss fights for both of us (share_gate.h).
     ShareGate share_;

@@ -30,8 +30,8 @@ inline constexpr uint32_t kMagic = 0x504D4443;  // bytes "CDMP"
 // (the guest hides its own enemies near the host, who relays them all).
 // 10: Move/StartAction payloads in the 1.0.0.3840 layout (518/729 B; a v9
 // peer sends none it could not be told apart from). 11: PlayerHit says how far
-// from its attacker it caught the copy.
-inline constexpr uint16_t kVersion = 11;
+// from its attacker it caught the copy. 12: 0.6.1 finds camps and places copies differently: never mixed with 0.6.0.
+inline constexpr uint16_t kVersion = 12;
 // Hello and Welcome start the same in every version from 5 (name, then the
 // rest), so a peer with another version is recognised and reported instead
 // of being ignored in silence.

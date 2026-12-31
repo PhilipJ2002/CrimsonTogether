@@ -12,7 +12,7 @@
     <!-- the name in the task manager; the file keeps its own -->
     <AssemblyTitle>Crimson Together</AssemblyTitle>
     <RootNamespace>Cdmp.Launcher</RootNamespace>
-    <Version>0.6.0</Version>
+    <Version>0.6.1</Version>
     <Company>Crimson Together</Company>
     <Product>Crimson Together</Product>
     <Description>Unofficial co-op mod launcher for Crimson Desert</Description>

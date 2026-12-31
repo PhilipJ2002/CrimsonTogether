@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 # The version also stands in the first line of kit/*/CrimsonTogether.ini.* (tests/config_tests.cpp compares them).
-project(CrimsonDesertMultiplayer VERSION 0.6.0 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.6.1 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -131,9 +131,10 @@ add_library(cdmp_mod SHARED
     src/mod/net/pair_share.cpp
     src/mod/render/dx12_hook.cpp
     src/mod/render/hud.cpp
+    src/mod/input/pad.cpp
 )
 cdmp_strict(cdmp_mod)
-target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook version)
+target_link_libraries(cdmp_mod PRIVATE cdmp_common imgui safetyhook::safetyhook version hid cfgmgr32)
 target_include_directories(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated)
 set_target_properties(cdmp_mod PROPERTIES OUTPUT_NAME "CrimsonTogether" PREFIX "" SUFFIX ".asi")
 # Version resource (FileVersion = PROJECT_VERSION): the launcher shows it and compares it with the friend's.

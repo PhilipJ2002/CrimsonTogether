@@ -12,6 +12,33 @@ std::vector<uint8_t> make_movedata(size_t base, const float world[3], const floa
     return v;
 }
 
+// enemy_copy_move.h: a Move for an enemy copy, built on the other player's last one.
+void test_enemy_copy_place() {
+    namespace ec = cdmp::enemy_copy;
+    namespace mp = cdmp::move_parent;
+    const float theirs[3] = {-10508.8f, 610.5f, -4396.1f}, seat[3] = {-0.03f, 1.32f, 0.67f};
+    const float at[3] = {-10057.4f, 557.3f, -4626.0f}, turn[4] = {0.0f, 0.3409f, 0.0f, 0.9401f};
+    float p[3], q[4];
+    for (const bool riding : {false, true}) {
+        auto v = make_movedata(0x8B, riding ? seat : theirs, theirs, riding);
+        CHECK(ec::place(v, 0x8B, at, turn));
+        CHECK(!mp::has_parent(v, 0x8B));
+        // What the game shows: 1.0.0.4090 reads nothing else, and zero there is the map origin.
+        CHECK(std::memcmp(v.data() + 0x8B + 0xC4, at, 12) == 0 && std::memcmp(v.data() + 0x8B + 0xB4, turn, 16) == 0);
+        CHECK(std::memcmp(v.data() + 0x8B + mp::kWorldPos, at, 12) == 0);
+        CHECK(v[0x8B - 1] == 0x33 && v[0x8B + mp::kEnd] == 0x33);
+        CHECK(ec::shown(v, 0x8B, p, q) && p[0] == at[0] && p[2] == at[2] && q[1] == turn[1]);
+    }
+    // No place of its own: held by a player (relative to him), not a number, no rotation, too short.
+    auto v = make_movedata(0, theirs, theirs, false);
+    const float nan3[3] = {std::nanf(""), 1.0f, 2.0f}, none[4] = {0, 0, 0, 0};
+    CHECK(ec::show(v, 0, seat, turn) && !ec::shown(v, 0, p, q));
+    CHECK(ec::show(v, 0, nan3, turn) && !ec::shown(v, 0, p, q));
+    CHECK(ec::show(v, 0, at, none) && !ec::shown(v, 0, p, q));
+    std::vector<uint8_t> small(mp::kEnd - 1);
+    CHECK(!ec::place(small, 0, at, turn) && !ec::show(small, 0, at, turn) && !ec::shown(small, 0, p, q));
+}
+
 void test_move_parent() {
     namespace mp = cdmp::move_parent;
     {   // 0.5.78 ride follow exit: no reload when the copy already stands where they got off

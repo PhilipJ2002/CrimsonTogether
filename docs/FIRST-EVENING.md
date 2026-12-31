@@ -16,7 +16,7 @@ A plan for two friends, with quest sharing on from the start. Allow about 90 min
 3. In the launcher, **This PC and help**, **Open save backups**: both of you need a folder that begins with `before-sharing-`.
 4. Travel to the same place. Do you see each other walk, run and jump?
 5. Fight a small group of enemies near the host. Do both players' blows count? Do the enemies die on both screens? Does the guest get loot from one you both hit?
-6. When one of you goes down, the other stands beside them and holds **E** for 3 seconds.
+6. When one of you goes down, the other stands beside them and holds **E** for 3 seconds. On a controller it is **A** (Xbox) or **cross** (PlayStation); the screen shows the button.
 
 ## The first small quest
 

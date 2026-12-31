@@ -17,6 +17,7 @@
 #include "mod/game/actor_lookup.h"
 #include "mod/render/hud.h"
 #include "mod/game/offsets.h"
+#include "mod/input/pad.h"
 #include "mod/log.h"
 #include "mod/save_backup_task.h"
 #include "mod/net/boss_share.h"
@@ -1077,7 +1078,7 @@ void CoopLink::update_revive(bool connected, uint32_t now_ms) {
         }
     }
     if ((revived && revive_dead_.dead) || revive_dead_.loaded(sniffer_world_loading(), local_in_world_)) {
-        if (revive_dead_.revive_sent && !revive_dead_.self_reviving) {
+        if (revive_dead_.by_friend && !revive_dead_.self_reviving) {
             render::hud_notice(render::NoticeSlot::Chat, partner_or("The other player") + " revived you!", false, 5000,
                                true);
         }
@@ -1087,12 +1088,11 @@ void CoopLink::update_revive(bool connected, uint32_t now_ms) {
                                    now_ms);
         }
     }
-    if (!connected) {
-        reviver_.on_up();
-        return;
-    }
-    if (!revive_on_ || revive_dead_.dead || apart_) return;
-    // The other player is down: stand by their copy and hold E.
+    const bool held = input::revive_held() && game_window_in_front();  // every tick: it also learns which pad is in use
+    if (!connected) reviver_.on_up();
+    rescue_ourselves(connected, held, now_ms);
+    if (!connected || !revive_on_ || revive_dead_.dead || apart_) return;
+    // The other player is down: stand by their copy and hold the revive button.
     float distance = -1.0f;
     const uint32_t own = capture_own_player_key();
     const auto at = own ? game::actor_world_position(own) : std::nullopt;
@@ -1101,39 +1101,81 @@ void CoopLink::update_revive(bool connected, uint32_t now_ms) {
         distance = std::sqrt(dx * dx + dy * dy + dz * dz) - std::fabs(puppet_offset_m());
         if (distance < 0.0f) distance = 0.0f;
     }
-    const bool key = (GetAsyncKeyState('E') & 0x8000) && game_window_in_front();
     const std::string who = partner_.empty() ? std::string("the other player") : partner_;
     using Step = revive::Reviver::Step;
-    switch (reviver_.step(distance, key, now_ms)) {
-        case Step::None: break;
-        case Step::OutOfRange:
-            if (now_ms - revive_hint_ms_ >= 8000) {
-                revive_hint_ms_ = now_ms;
-                render::hud_notice(render::NoticeSlot::Chat, who + " is down: go to them and hold E to revive", true,
-                                   5000, true);
-            }
-            break;
-        case Step::Prompt:
-            if (now_ms - revive_hint_ms_ >= 2000) {
-                revive_hint_ms_ = now_ms;
-                render::hud_notice(render::NoticeSlot::Chat, "Hold E to revive " + who, false, 2500, true);
-            }
-            break;
-        case Step::Holding:
-            if (now_ms - revive_hint_ms_ >= 250) {
-                revive_hint_ms_ = now_ms;
-                render::hud_notice(render::NoticeSlot::Chat,
-                                   std::format("Reviving {}... {:.0f}%", who, reviver_.progress() * 100.0f), false, 800,
-                                   true);
-            }
-            break;
-        case Step::Send:
-            session_.send_reliable(proto::RelKind::Revive,
-                                   revive::encode({revive::Type::Revive, reviver_.partner_seq}), now_ms);
-            render::hud_notice(render::NoticeSlot::Chat, "Revive sent to " + who, false, 4000, true);
-            log::info("Co-op: revive: we revived '{}' (death {})", who, reviver_.partner_seq);
-            break;
+    const Step step = reviver_.step(distance, held, now_ms);
+    if (step == Step::OutOfRange || step == Step::Prompt || step == Step::Holding) {
+        render::hud_revive(render::RevivePrompt{who, step != Step::OutOfRange, distance, reviver_.progress()});
+    } else if (step == Step::Send) {
+        session_.send_reliable(proto::RelKind::Revive, revive::encode({revive::Type::Revive, reviver_.partner_seq}), now_ms);
+        render::hud_revive(std::nullopt);
+        render::hud_notice(render::NoticeSlot::Chat, "Revive sent to " + who, false, 4000, true);
+        log::info("Co-op: revive: we revived '{}' (death {})", who, reviver_.partner_seq);
     }
+}
+
+// ReviveReq{player, type 0, 1, 0, free}, see revive.h.
+bool CoopLink::request_get_up(uint32_t now_ms) {
+    const uint32_t own = capture_own_player_key();
+    if (!own) return false;
+    std::vector<uint8_t> p(5 + 8, 0);
+    const uint16_t op = game::build_4090::kOpReviveReq, len = 8;
+    std::memcpy(p.data(), &op, 2);
+    std::memcpy(p.data() + 3, &len, 2);
+    std::memcpy(p.data() + 5, &own, 4);
+    p[10] = 1;
+    p[12] = !rescue_.ours;  // a second try in this death: the form that is known to have worked
+    if (!sniffer_inject_c2s(std::move(p))) return false;
+    revive_dead_.sent(now_ms);
+    return rescue_.ours = true;
+}
+
+// Whatever happened to us, to the link or to the other player: we do not stay on the ground (revive.h Rescue).
+void CoopLink::rescue_ourselves(bool connected, bool held, uint32_t now_ms) {
+    using Act = revive::Rescue::Act;
+    revive::Scene s = death_scene();
+    // Our death's message can be here a moment before the game's memory shows it.
+    if (revive_dead_.dead && (!s.valid || now_ms - revive_dead_.dead_ms < 2000)) s.dead = true;
+    const bool was_dead = rescue_.dead;
+    const Act act = rescue_.step(s, sniffer_world_loading() || revive_dead_.waiting(now_ms), held, now_ms);
+    if (rescue_.dead != was_dead) {
+        log::info("Co-op: revive: we are {}; {}", rescue_.dead ? "down" : "up", death_scene_diag());
+        down_hint_ms_ = 0, both_down_told_ = false;
+        death_diag_ms_ = now_ms + 5000;
+    } else if (death_diag_ms_ && static_cast<int32_t>(now_ms - death_diag_ms_) >= 0) {
+        log::info("Co-op: revive: 5 s later; {}", death_scene_diag());
+        death_diag_ms_ = 0;
+    }
+    const auto tell = [](const char* text) { render::hud_notice(render::NoticeSlot::Chat, text, true, 8000, true); };
+    if (rescue_.dead && connected && reviver_.partner_down && !both_down_told_) {
+        both_down_told_ = true;
+        down_hint_ms_ = now_ms;
+        tell("You are both down: choose a respawn on the death screen. No screen? Hold E (A, cross)");
+    } else if (rescue_.no_way_up(s, now_ms) && (!down_hint_ms_ || now_ms - down_hint_ms_ > 30000)) {
+        down_hint_ms_ = now_ms;
+        tell("No death screen? Hold E (A, cross) for 3 seconds to respawn");
+    }
+    if (act == Act::None) return;
+    static constexpr const char* kActs[] = {"", "end the death scene", "switch the death screen off",
+                                            "ask the game for its own respawn", "get up here"};
+    bool ok = true;
+    if (act == Act::EndScene) {
+        ok = death_scene_end();
+    } else if (act == Act::GetUp) {
+        ok = request_get_up(now_ms);
+        revive_dead_.by_friend = false;
+        if (!ok) rescue_.acts = 1;  // it may be tried again
+    } else {
+        death_scene_ask(act);
+    }
+    if (act == Act::Respawn) tell("Respawning you...");
+    if (act == Act::GetUp && ok) tell("Getting you back up...");
+    if (act == Act::CloseScreen && rescue_.closes == revive::Rescue::kCloseTries) {
+        log::warn("Co-op: revive: the death screen is still on, last try");
+    }
+    log::info("Co-op: revive: watchdog: {} ({}; {} for {} ms, button {}); {}", kActs[static_cast<int>(act)],
+              ok ? "asked" : act == Act::EndScene ? "none runs" : "NOT sent", rescue_.dead ? "down" : "up",
+              now_ms - (rescue_.dead ? rescue_.dead_ms : rescue_.up_ms), held ? "held" : "not held", death_scene_diag());
 }
 
 void CoopLink::on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
@@ -1148,24 +1190,17 @@ void CoopLink::on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
         case revive::Type::Up:
             if (reviver_.partner_down) render::hud_notice(render::NoticeSlot::Chat, who + " is back up", false, 4000, true);
             reviver_.on_up();
+            render::hud_revive(std::nullopt);
             return;
         case revive::Type::Revive: {
             if (!revive_on_) return;
             const bool loading = sniffer_world_loading();
-            const uint32_t own = capture_own_player_key();
-            if (!own || !revive_dead_.accept(m->seq, now_ms, loading)) {
+            if (!capture_own_player_key() || !revive_dead_.accept(m->seq, now_ms, loading)) {
                 log::info("Co-op: revive from '{}' for death {} ignored (dead {}, death {}, own revive {}, loading {})",
                           who, m->seq, revive_dead_.dead, revive_dead_.seq, revive_dead_.self_reviving, loading);
                 return;
             }
-            // ReviveReq{player, type 0, 1, 0, 0}: the game's own "Instant Revive".
-            std::vector<uint8_t> p(5 + 8, 0);
-            const uint16_t op = game::build_4090::kOpReviveReq, len = 8;
-            std::memcpy(p.data(), &op, 2);
-            std::memcpy(p.data() + 3, &len, 2);
-            std::memcpy(p.data() + 5, &own, 4);
-            p[10] = 1;
-            const bool ok = sniffer_inject_c2s(std::move(p));
+            const bool ok = request_get_up(now_ms);
             if (!ok) revive_dead_.revive_sent = false;  // their next try counts
             log::info("Co-op: revive: '{}' revived us (death {}): ReviveReq {}", who, m->seq, ok ? "sent" : "NOT sent");
             return;

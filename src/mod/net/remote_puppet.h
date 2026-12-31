@@ -65,8 +65,10 @@ std::optional<proto::Vec3> puppet_take_reload_at();
 void puppet_request_reload();
 // A copy of one of the sender's enemies (enemy_relay.h): its load, keys
 // already translated, moved by the puppet offset, plus its recent actions
-// (n x 725-byte StartActionReq, oldest first) queued right behind it. Network thread.
-bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vector<uint8_t> action_req);
+// (n x 725-byte StartActionReq, oldest first) queued right behind it. `now_at`: where the enemy stands by now
+// (nullopt: where its load says). False: not loaded. Network thread.
+bool puppet_spawn_enemy(uint32_t copy_key, std::vector<uint8_t> load, std::vector<uint8_t> action_req,
+                        const std::optional<proto::Vec3>& now_at);
 // The same actions again (StartActionAck, stamped with our game clock now),
 // due at `due_ms` (steady clock; 0 = now). Returns how many went in the queue.
 // Network thread.

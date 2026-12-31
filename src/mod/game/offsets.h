@@ -48,7 +48,7 @@ inline constexpr uint16_t kOpSetFieldTimeAck = 2840;  // u32 key | FieldTime(31)
 // AttackByCollisionReq: victim | attacker | u32 | vec3 point | vec3 dir | u32 projectile | u32
 // (44 B, same 7 fields on 3850 and 4014: troc_layout.py).
 inline constexpr uint16_t kOpAttackByCollisionReq = 2244;
-inline constexpr uint16_t kOpReviveReq = 2534;  // u32 player | u8 type | u8 | u8 | u8 (revive.h)
+inline constexpr uint16_t kOpReviveReq = 2534;  // u32 player | u8 type | u8 partial | u8 | u8 free (revive.h)
 inline constexpr uint16_t kOpVaryStatByAccInputReq = 2764;  // u32 key | u32 stat | i64 delta (16 B)
 
 // vtables (RVAs), used to validate every hop of the chain.
@@ -219,6 +219,35 @@ inline constexpr uintptr_t kMinimapIconDecide = 0xB8D9E0;
 // the frame's dt function multiplies the world's dt by it (2976: 0x35CD990, Together's research).
 inline constexpr uintptr_t kUiTimeScale = 0x3AA4FD0;
 inline constexpr uint8_t kUiTimeScaleHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48};
+// The death scene (menu_pause.h; read in 4090, nothing here comes from an older build). A death of our own player
+// starts the client-only stage "Dead" and switches the UI phase GameOver on (0x99332A0); only the screen itself
+// switches it off again (0xA0F8560). The lowest phase that is on is shown: GameOver 1, menu 14, HUD 17.
+inline constexpr uintptr_t kUiPhaseRoot = 0x70AA600;     // [[this]+0x20] = the phase manager
+inline constexpr uint32_t kUiPhaseRoot_Manager = 0x20;
+inline constexpr uint32_t kUiPhase_Root = 0x30, kUiPhase_Shown = 0x32;  // u8; root 4 = in play
+inline constexpr uint32_t kUiPhase_On = 0x41;            // u8 per phase
+inline constexpr uint8_t kUiPhaseGameOver = 1;
+inline constexpr uintptr_t kUiPhaseRequest = 0x783710;   // (manager, u8 phase, u8 on): queued for the UI's next tick
+inline constexpr uint8_t kUiPhaseRequestHead[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x30};
+// What the buttons of the death screen call: (unused, u32* error, u8 type, u8 partial, u8 0, u8 force).
+inline constexpr uintptr_t kReviveRequest = 0x7B7FF0;
+inline constexpr uint8_t kReviveRequestHead[] = {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x60};
+inline constexpr uint8_t kReviveTypeRevivePoint = 2;     // names: table 0x5DB4BF0
+inline constexpr uint32_t kStatus_Fatal = 0x292, kStatus_Dead = 0x293;  // u8
+inline constexpr uint32_t kStatus_RevivePending = 0x471;  // u8 type asked of the server, 0x10 = none
+// The open views as kUiTimeScale walks them: {view* p, u32 n} at [views+0x38]; view -> [+0xA0] -> [+0x28] = its
+// document: +0x118 its control, +0x281 state (0 and 1 = shown).
+inline constexpr uint32_t kViews_List = 0x38, kView_Holder = 0xA0, kViewHolder_Document = 0x28;
+inline constexpr uint32_t kDocument_Control = 0x118, kDocument_State = 0x281;
+inline constexpr uintptr_t kVtDeathScreen = 0x5C57E08;   // UIGamePlayControlRootGameOver
+inline constexpr uint32_t kDeathScreen_TakesInput = 0x210, kDeathScreen_Partial = 0x211, kDeathScreen_Chosen = 0x238,
+                          kDeathScreen_Choices = 0x249, kDeathScreen_Force = 0x24D;  // u8 each
+// The client's stage manager: [[[actor+0x68]+0xA8]+0x18]. Slots of 0x30, the running stage's u64 id first.
+inline constexpr uintptr_t kVtStageManager = 0x5BB4628;
+inline constexpr uint32_t kActor_Child = 0xD0, kComponents_Stage = 0xA8, kStageComponent_Manager = 0x18;
+inline constexpr uint32_t kStages_Slots = 0xB8, kStages_SlotCount = 0xC0, kStages_DeadId = 0x2C8, kStageSlot_Size = 0x30;
+inline constexpr uint64_t kStageIdRunning = 0x1FFFFFFF;  // these bits 0 = no stage in the slot
+inline constexpr uint16_t kOpDeleteSequencerAck = 3096;  // u32 user | u64 stage id | u32 StageInfo key | u8 reason
 inline constexpr uint8_t kMinimapIconDecideHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18, 0x55};
 inline constexpr uintptr_t kMinimapIconRoot = 0x70AA948;
 inline constexpr uintptr_t kMinimapIconRootAlt = 0x70AA950;  // used under a TLS flag

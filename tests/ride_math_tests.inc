@@ -36,4 +36,9 @@ void test_enemy_ride_filter() {
     CHECK(el::ride_filter({false, true}, keep) == el::RideFilter::Wait);   // riding now: wait
     CHECK(el::ride_filter({true, true, false}, keep) == el::RideFilter::Load && !keep[0] && !keep[1] && keep[2]);
     CHECK(el::ride_filter({true}, keep) == el::RideFilter::Wait);
+    // A calm enemy on foot plays wait_default, one of the riding ids: it loads. On a horse it does not.
+    CHECK(!el::is_riding(true, 0xFFFFFFFFu, false) && !el::is_riding(true, 0, false));
+    CHECK(el::is_riding(true, 0xB0100ABCu, false));
+    CHECK(!el::is_riding(true, 0xA010F001u, true));    // held by the other player
+    CHECK(!el::is_riding(false, 0xB0100ABCu, false));  // no riding id: as before
 }

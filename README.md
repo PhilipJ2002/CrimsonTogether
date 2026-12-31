@@ -66,7 +66,7 @@ yet: if Steam asks which save to use, choose the one on this PC.
 |---|---|
 | F8 | Shows or hides the mod's panel |
 | Hold Mouse 4 | Talk (voice chat; another key can be chosen in the launcher) |
-| Hold E next to your friend | Revives them |
+| Hold E, or A / cross on a controller, next to your friend | Revives them |
 | Ctrl+Backspace | Takes the item your friend threw away for you |
 | Ctrl+1 to Ctrl+4 | Short messages |
 | Ctrl+5 | Marks your spot on your friend's map |

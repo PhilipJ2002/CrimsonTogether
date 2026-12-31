@@ -17,6 +17,7 @@
 #include "common/client_session.h"
 #include "common/share_gate.h"
 #include "mod/game/actor_lookup.h"
+#include "mod/input/pad.h"
 #include "mod/log.h"
 #include "mod/net/boss_share.h"
 #include "mod/net/coop.h"
@@ -55,6 +56,7 @@ static cdmp::net::OwnLife g_life;                         // our deaths and revi
 static cdmp::net::Kills g_kills;                          // our kills so far
 static uint32_t g_own = 0;                                // our player's key
 static bool g_takes = false;                              // our game takes requests of ours
+static std::vector<uint8_t> g_request;                    // the last one
 static int g_requests = 0;                                // the ones offered to it
 static bool g_duel = false;                               // what the blows module was last told
 static int64_t g_hp = 0;                                  // our health, x1000
@@ -123,7 +125,14 @@ SaveBackupState save_backup_state() { return g_backup; }
 namespace game {
 std::optional<proto::Vec3> actor_world_position(uint32_t) { return std::nullopt; }
 }
+static std::optional<render::RevivePrompt> g_prompt;
+static revive::Scene g_death;             // what the game's memory shows of our death
+static std::vector<revive::Rescue::Act> g_acts;  // what was asked of the game's death screen
+namespace input {
+bool revive_held() { return false; }
+}
 namespace render {
+void hud_revive(std::optional<RevivePrompt> p) { g_prompt = std::move(p); }
 void hud_notice(NoticeSlot slot, std::string text, bool, unsigned, bool) {
     if (slot == NoticeSlot::Chat) g_chat.push_back(text);
     if (slot != NoticeSlot::Story) return;
@@ -231,11 +240,18 @@ void time_sync_on_event(const proto::GameEvent&) {}
 std::optional<proto::GameEvent> weather_sync_tick(uint32_t) { return std::nullopt; }
 void weather_sync_on_event(const proto::GameEvent&) {}
 void menu_pause_set_active(bool) {}
+revive::Scene death_scene() { return g_death; }
+void death_scene_ask(revive::Rescue::Act act) { g_acts.push_back(act); }
+bool death_scene_end() {
+    g_acts.push_back(revive::Rescue::Act::EndScene);
+    return true;
+}
+std::string death_scene_diag() { return {}; }
 bool sniffer_world_loading() { return g_loading; }
 uint32_t capture_area() { return g_area; }
 bool boss_cutscene() { return g_scene; }
 bool boss_fight_here() { return g_own_fight; }
-bool sniffer_inject_c2s(Bytes) { ++g_requests; return g_takes; }
+bool sniffer_inject_c2s(Bytes b) { ++g_requests; g_request = std::move(b); return g_takes; }
 void VoiceChat::on_packet(std::span<const uint8_t>, uint32_t) {}
 void VoiceChat::reset() {}
 // the other player's character
@@ -999,16 +1015,19 @@ int main(int argc, char** argv) {
         g_chat.clear();
         w.they_send(RelKind::Revive, revive::encode({revive::Type::Down, 1}));
         w.run(1000);
-        expect(g_chat == std::vector<std::string>{"Friend is down: go to them and hold E to revive"}, "and we hear when they go down");
+        expect(g_prompt && g_prompt->name == "Friend" && !g_prompt->in_reach, "and we see it when they go down");
         w.they_send(RelKind::Revive, revive::encode({revive::Type::Up, 1}));
         w.run(200);
+        expect(!g_prompt, "until they are up");
         w.restart_them();
         w.to_us.clear(), w.to_them.clear();
         w.now += 4000;
         w.run(1000);
         expect(heard(revive::Type::Down) == 0, "a new link does not hear that we are down");
 
+        g_acts.clear();
         ++g_life.deaths;
+        g_death = {true, true, true, revive::Screen::Offered};
         w.run(3000);
         g_chat.clear();
         const auto they_revive = [&] {
@@ -1025,13 +1044,42 @@ int main(int argc, char** argv) {
         they_revive();
         they_revive();
         expect(g_requests == 2, "their next try counts, one at a time");
+        expect(g_request == Bytes{0xE6, 0x09, 0, 8, 0, 1, 0, 0x10, 0xA0, 0, 1, 0, 1}, "for our player, here, free");
         w.run(5000);
         they_revive();
+        expect(g_request.back() == 0, "a second one in the form that is known to work");
         expect(g_requests == 3 && g_chat.empty(), "and again when nothing came of it; nobody was revived so far");
         ++g_life.revives;
+        g_death = {true, false, true};  // up, and the game left its death scene on
         w.run(200);
         expect(g_chat == std::vector<std::string>{"Friend revived you!"} && heard(revive::Type::Up) == 1, "up: told on both sides");
-        g_life = {}, g_own = 0, g_takes = false;
+
+        using Act = revive::Rescue::Act;
+        w.run(3000);
+        expect(g_acts == std::vector<Act>{Act::EndScene, Act::EndScene, Act::CloseScreen}, "the death scene is cleaned up after a revive");
+        g_death.over = false;
+        w.run(3000);
+
+        g_acts.clear(), g_chat.clear(), g_requests = 0;
+        w.they_send(RelKind::Revive, revive::encode({revive::Type::Down, 2}));
+        w.run(200);
+        g_prompt.reset();
+        ++g_life.deaths;
+        g_death = {true, true, false, revive::Screen::None};
+        w.run(3000);
+        expect(!g_prompt && g_chat.size() == 1 && g_chat[0].starts_with("You are both down"), "both down: no way to walk, told once what to do");
+        const auto alone = [&](uint32_t ms) {  // the friend is gone
+            for (uint32_t t = 0; t < ms; t += 20) w.now += 20, w.to_us.clear(), w.to_them.clear(), w.our_update();
+        };
+        alone(9000);
+        expect(g_acts == std::vector<Act>{Act::Respawn}, "no death screen: the game's own respawn is asked for, also without the friend");
+        alone(11000);
+        expect(g_requests == 1, "and when that brings nothing, we get up where we are");
+        ++g_life.revives;
+        g_death = {true};
+        alone(20000);
+        expect(g_requests == 1 && std::count(g_acts.begin(), g_acts.end(), Act::Respawn) == 1, "once");
+        g_life = {}, g_own = 0, g_takes = false, g_death = {}, g_acts.clear();
     }
     std::printf("19. a duel nobody ends: off after 5 minutes, or when one of us is in another area\n");
     {

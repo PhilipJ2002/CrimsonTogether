@@ -60,4 +60,16 @@ void hud_notice(NoticeSlot slot, std::string text, bool warn, unsigned banner_ms
 // The other player's bosses that we see as a copy: a bar each at the top centre. Any thread; empty clears them.
 void hud_set_bosses(std::vector<boss::Bar> bosses);
 
+// The other player is down: in the lower half of the screen the button to hold, with a ring that fills, or
+// how far away they are. Shows with the panel hidden too. Call it every tick while they are down: it goes
+// away by itself kRevivePromptMs after the last call, nullopt takes it away at once. Any thread.
+struct RevivePrompt {
+    std::string name;          // the other player's
+    bool in_reach = false;     // near enough to revive them
+    float distance_m = -1.0f;  // -1 = unknown
+    float progress = 0.0f;     // 0..1: how long the button has been held
+};
+inline constexpr unsigned kRevivePromptMs = 500;
+void hud_revive(std::optional<RevivePrompt> prompt);
+
 }  // namespace cdmp::render

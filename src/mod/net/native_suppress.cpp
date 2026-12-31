@@ -1195,7 +1195,8 @@ std::optional<proto::EnemyZoneMsg> suppress_tick(const ZoneInput& in) {
     if (g_breaker_tripped.exchange(false) && !g_broken) {
         g_broken = true;
         log::warn("Suppress: BREAKER: the same enemies keep coming back (or too many loads a minute were "
-                  "dropped): hiding is off for this session and your enemies are given back");
+                  "dropped, or the host's copies do not get to their places): hiding is off for this session and "
+                  "your enemies are given back");
         if (auto msg = apply(g_zone.stop(EnemyZoneMachine::Why::Stopped, true, now))) out = msg;
     }
     if (g_set.lab) {
@@ -1353,6 +1354,11 @@ void suppress_copies_reset() {
     g_twins.clear();
     g_any_twin = false;
     g_last_sweep = 0;
+}
+
+void suppress_copy_placed(bool placed) {
+    static CopyTrust trust;
+    if (!trust.note(placed)) g_breaker_tripped = true;
 }
 
 bool suppress_own_stays(uint32_t copy, std::span<const uint8_t> load) {

@@ -8,11 +8,30 @@
 // Gameplay slow motion takes another path and is untouched.
 // Idea: Seamless Co-op Together's research (ui_pause_logic.h, build 2976),
 // ported to 4014 by its function head.
+//
+// That function runs in every frame on the game's UI thread, right before the
+// UI's own update: the one place where the mod can safely look at the game's
+// death screen and call what its buttons call (revive.h decides when).
+
+#include <string>
+
+#include "common/revive.h"
 
 namespace cdmp::net {
 
-bool menu_pause_install();             // once; false when the function is not recognised
+// Once; false when the function is not recognised. keep_world = [coop] no_menu_pause; the death scene is always read.
+bool menu_pause_install(bool keep_world);
 void menu_pause_set_active(bool on);   // co-op connected
 bool menu_pause_installed();
+
+// Our own player's death as the game shows it, read every 100 ms; !valid when that is longer than a second ago or
+// our character cannot be read. Any thread.
+revive::Scene death_scene();
+// Respawn or CloseScreen, done in the game's next frame if it still applies there. Any thread.
+void death_scene_ask(revive::Rescue::Act act);
+// Ends the stage "Dead" in our own client if one still runs (true = asked for). Network thread.
+bool death_scene_end();
+// Everything read about it, as one log line.
+std::string death_scene_diag();
 
 }  // namespace cdmp::net

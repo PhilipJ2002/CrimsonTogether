@@ -29,6 +29,7 @@
 #include "common/inject_clock.h"
 #include "common/layout_search.h"
 #include "common/load_transform.h"
+#include "common/enemy_copy_move.h"
 #include "common/move_parent.h"
 #include "common/jump_confirm.h"
 #include "common/edge_arrow.h"
@@ -60,6 +61,7 @@
 #include "common/loot_request.h"
 #include "common/weather_state.h"
 #include "common/item_offer.h"
+#include "common/pad_state.h"
 #include "common/pair_state.h"
 #include "common/traffic_stats.h"
 #include "common/udp.h"
@@ -987,6 +989,7 @@ struct LoadSpec {
     proto::Vec3 pos{-10284.0f, 640.0f, -3383.0f};
     std::vector<uint8_t> pad;  // after the children list (1.0.0.3840 adds 3 bytes)
     bool b3840 = false;        // 1.0.0.3840: one more u32 between the signature and T0
+    bool b4090 = false;        // 1.0.0.4090: one more again, and the fields after it moved
 };
 
 std::vector<uint8_t> make_load(const LoadSpec& s) {
@@ -1010,13 +1013,16 @@ std::vector<uint8_t> make_load(const LoadSpec& s) {
         std::memset(v.data() + sig + 10, 0xFF, 4);
         t0 = sig + 18;
         if (s.b3840) put32(t0, 0xB0100092), t0 += 4;  // tester's 11-28 dump
+        if (s.b4090) put32(t0, 0xFFFFFFFF), t0 += 8;
         putf(t0, 1.0f), putf(t0 + 4, 2.0f), putf(t0 + 8, 3.0f);  // its spawn point
         putf(t0 + 24, 1.0f);                                        // rotation w
         putf(t0 + 28, 1.0f), putf(t0 + 32, 1.0f), putf(t0 + 36, 1.0f);
         v[t0 + 40] = 1;  // u8 = 1 (as in every captured load)
         if (s.origin == 'S') put32(t0 + 42, s.origin_id), put32(t0 + 46, 7);
-        if (s.origin == 'F') put32(t0 + 390, s.origin_id), v[t0 + 394] = 3;
-        if (s.origin == 'Q') put32(t0 + 1043, s.origin_id), put32(t0 + 1047, 0x20000005);
+        const size_t node = s.b4090 ? 341 : 390, stage = s.b4090 ? 1010 : 1043;
+        if (s.b4090) v[t0 + 111] = 1;  // the block before the node
+        if (s.origin == 'F') put32(t0 + node, s.origin_id), v[t0 + node + 4] = 3;
+        if (s.origin == 'Q') put32(t0 + stage, s.origin_id), put32(t0 + stage + 4, 0x20000005);
     } else {
         v.resize(v.size() + 1200, 0x11);
     }
@@ -1119,8 +1125,133 @@ void test_enemy_zone_predicate() {
         p.b3840 = false;  // and 2976's place still works
         CHECK(origin(make_load(p)).kind == o.kind && verdict(p) == Verdict::Yes);
     }
+    // 1.0.0.4090's (signature + 26).
+    for (char kind : {'S', 'F', 'Q', '-'}) {
+        LoadSpec p = bandit;
+        p.b4090 = true;
+        p.origin = kind;
+        if (kind == 'F') p.origin_id = 1000010;
+        auto load = make_load(p);  // it stands at a height of 640.0, whose bytes look like a stage's id
+        const auto o = origin(load);
+        const auto at = origin_at(load);
+        float x = 0;
+        if (at) std::memcpy(&x, load.data() + at->t0, 4);
+        CHECK(at && x == 1.0f && !t0_offset(load));
+        CHECK(static_cast<char>(o.kind) == kind);
+        CHECK(kind != 'S' || (o.id == 0x343A74A6 && o.sub == 7));
+        CHECK(kind != 'F' || (o.id == 1000010 && o.sub == 3));
+        CHECK(kind != 'Q' || (o.id == 0x343A74A6 && o.sub == 5 && !from_quest_stage(load)));
+        CHECK(verdict(p) == Verdict::Yes);
+        if (kind == 'S' || kind == 'Q') {  // a quest's: never
+            p.origin_id = 0x12345678;
+            CHECK(verdict(p) == Verdict::No && from_quest_stage(make_load(p)));
+        }
+        if (!at) continue;
+        if (kind == 'F') {
+            load[at->t0 + 111] = 0;  // without the block before it the node comes 229 bytes earlier
+            std::memcpy(load.data() + at->t0 + 112, load.data() + at->t0 + 341, 8);
+            CHECK(origin(load).kind == OriginKind::FactionNode && origin(load).id == 1000010 && origin(load).sub == 3);
+            load[at->t0 + 67] = 1;  // a list of one before it moves it 4 bytes
+            std::memcpy(load.data() + at->t0 + 116, load.data() + at->t0 + 341, 8);
+            load[at->t0 + 115] = 0;
+            CHECK(origin(load).kind == OriginKind::FactionNode && origin_at(load)->node == at->t0 + 116);
+            std::memset(load.data() + at->t0 + 67, 0xFF, 4);  // no list: nothing is read behind it
+            CHECK(origin(load).kind == OriginKind::None);
+        }
+        load.resize(at->t0 + 200);  // cut short: nothing is read past its end
+        CHECK(origin_at(load) && origin(load).id == (kind == 'S' ? 0x343A74A6u : 0u));
+    }
     {
-        // A signature with no Transform at +18 or +22: no T0 (no origin guessed).
+        // The bandit both players had near them on the first evening (4090), from the host's log: "no T0", so he was
+        // not shared. The log has the start and the end of his load; between them, the layout 4090's reader expects.
+        const auto bytes = [](std::string_view hex) {
+            std::vector<uint8_t> v;
+            for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+                v.push_back(static_cast<uint8_t>(std::stoul(std::string(hex.substr(i, 2)), nullptr, 16)));
+            }
+            return v;
+        };
+        auto load = bytes(
+            "641E03070C10B000000000FFFFFFFFFFFFFFFFFF0000109058C30000C0420F0006000000420061006E00640069007400"
+            "00000000000000000013FFFFFFFFFFFFFFFF010000000000000000000000000000000000000000000000000000000000");
+        const auto end = bytes(
+            "2F81C500000000AAE6543E00000000E3677A3F0000803F0000803F0000803F0100EF0C20C60D580944752F81C5000000"
+            "00AAE6543E00000000E3677A3F0000803F0000803F0000803FFFFFFFFFFFFFFFFF000000000000000000000000000000"
+            "0000000000000000000000803F0000803F0000803F0000803F0000000000000000000000000000803F05000000010004"
+            "000D002A2BD12B00000000000000000000803F000000000000000000000000000000000000803F000000000C00000000"
+            "0000000000000000");
+        load.resize(7782 - end.size(), 0);
+        load.insert(load.end(), end.begin(), end.end());
+        const auto h = read_head(load);
+        CHECK(h && h->type == 3 && h->owner == 0 && h->variant == 50008 && h->faction == 1000128);
+        CHECK(name(load) == "Bandit" && last_transform(load) && parse_tail(load) && parse_tail(load)->parent == 0);
+        CHECK(std::string_view(zone_check(load, plain).why) == "no T0");  // what the host said
+        const size_t sig = 5000;
+        load[sig] = 0x0C;
+        std::memset(load.data() + sig + 10, 0xFF, 4);
+        std::memset(load.data() + sig + 18, 0xFF, 4);
+        if (const auto t = last_transform(load)) std::memcpy(load.data() + sig + 26, load.data() + t->at, 40);
+        load[sig + 26 + 40] = 1;
+        CHECK(zone_check(load, plain).verdict == Verdict::Yes);
+        for (const uint32_t faction : {0u, 1000131u}) {  // a villager, a guard of Hernand
+            std::memcpy(load.data() + 0x1C, &faction, 4);
+            CHECK(std::string_view(zone_check(load, plain).why) == "not a hostile faction");
+        }
+    }
+    {
+        // One of a camp of 4090 that both fought on the second evening, his whole load as the game sent it.
+        const std::string_view text =
+#include "bleed_bandit_4090.inc"
+            ;
+        std::vector<uint8_t> load;
+        for (size_t i = 0; i < text.size();) {
+            if (text[i] == 'z') {
+                const size_t dot = text.find('.', i);
+                load.resize(load.size() + std::stoul(std::string(text.substr(i + 1, dot - i - 1))));
+                i = dot + 1;
+            } else {
+                load.push_back(static_cast<uint8_t>(std::stoul(std::string(text.substr(i, 2)), nullptr, 16)));
+                i += 2;
+            }
+        }
+        const auto h = read_head(load);
+        CHECK(load.size() == 8240 && h && h->faction == 1000016 && name(load) == "Bleed Bandit");
+        const auto at = origin_at(load);
+        CHECK(at && at->t0 == 6352 && at->node == 6352 + 345 && !at->stage);  // a list of one moves the node
+        const auto o = origin(load);
+        CHECK(o.kind == OriginKind::Schedule && o.id == 0x9C031DA5 && o.sub == 0 && !from_quest_stage(load));
+        CHECK(zone_check(load, plain).verdict == Verdict::Yes);
+        const uint32_t guard = 1000131;  // the same man as a guard of Hernand
+        std::memcpy(load.data() + 0x1C, &guard, 4);
+        CHECK(zone_check(load, plain).verdict == Verdict::No);
+
+        // He is in no party. A camp's group in its place is found whole, and he is taken out of it.
+        const auto& solo = solo_party();
+        const auto place = std::search(load.begin(), load.end(), solo.begin(), solo.end());
+        CHECK(place != load.end() && !find_party(load, h->key));
+        if (place == load.end()) return;
+        const uint32_t leader = 0xB0100C00, own = h->key;
+        std::vector<uint32_t> party = {4, 0x201, leader, 0, 0, 0, 0};
+        std::vector<uint8_t> block(29 + 4 + 3 * 4 + 3 * 16 + 4);
+        std::memcpy(block.data(), party.data(), 28);
+        block[28] = 1;
+        party = {3, leader, own, 0xB0100C02, 220, 1, 1, 0xB0100C02, leader, 0, 0xFFFFFFFF, 0, 0, 0, 0xFFFFFFFF, 0, 0};
+        CHECK(block.size() == 29 + 4 * party.size());
+        std::memcpy(block.data() + 29, party.data(), 4 * party.size());
+        const size_t start = static_cast<size_t>(place - load.begin());
+        load.erase(place, place + static_cast<ptrdiff_t>(solo.size()));
+        load.insert(load.begin() + static_cast<ptrdiff_t>(start), block.begin(), block.end());
+        const auto found = find_party(load, own);
+        CHECK(found && found->start == start && found->end == start + block.size() && found->members == 3 &&
+              found->followers == 1);
+    }
+    {
+        CopyTrust trust;
+        CHECK(!CopyTrust{}.note(false));  // none ever got to its place
+        CHECK(trust.note(true) && trust.note(false) && trust.note(true) && trust.note(false) && !trust.note(false));
+    }
+    {
+        // A signature with no Transform behind it: no T0 (no origin guessed).
         auto load = make_load(bandit);
         const auto t0 = t0_offset(load);
         CHECK(t0.has_value());
@@ -1481,6 +1612,7 @@ void test_enemy_zone_machine() {
 #include "quick_chat_tests.inc"
 #include "coop_scaling_tests.inc"
 #include "revive_tests.inc"
+#include "pad_tests.inc"
 #include "minigames_tests.inc"
 #include "ride_math_tests.inc"
 #include "character_no_tests.inc"
@@ -1548,6 +1680,7 @@ int main() {
     test_layout_physics_search();
     test_load_transform();
     test_move_parent();
+    test_enemy_copy_place();
     test_jump_confirm();
     test_edge_arrow();
     test_copy_retry();
@@ -1563,6 +1696,8 @@ int main() {
     test_quick_chat();
     test_coop_scaling();
     test_revive();
+    test_rescue();
+    test_pad();
     test_minigames();
     test_minigames_feed();
     test_minigames_duel();

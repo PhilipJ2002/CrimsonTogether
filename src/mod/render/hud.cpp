@@ -14,6 +14,7 @@
 #include "common/math3d.h"
 #include "common/relay.h"
 #include "mod/game/camera_reader.h"
+#include "mod/input/pad.h"
 #include "mod/log.h"
 #include "mod/render/dx12_hook.h"
 
@@ -36,6 +37,8 @@ struct Notice {
 };
 Notice g_notices[kNoticeSlots];
 std::vector<boss::Bar> g_bosses;
+std::optional<RevivePrompt> g_revive;
+ULONGLONG g_revive_since = 0;
 
 void text_shadowed(ImDrawList* dl, ImVec2 pos, ImU32 color, const char* text);
 
@@ -118,6 +121,77 @@ void draw_edge_arrow(ImDrawList* dl, const edge_arrow::Arrow& a, float distance)
     text_shadowed(dl, ImVec2(back.x - ds.x / 2, back.y - ds.y / 2), IM_COL32(220, 220, 220, 255), dist);
 }
 
+// The revive button as the player knows it, drawn with lines: a letter of the small panel font is no help
+// from a couch. r = half its height.
+void draw_revive_button(ImDrawList* dl, ImVec2 c, float r, pad::Device device) {
+    const auto line = [&](float x1, float y1, float x2, float y2, ImU32 color) {
+        const ImVec2 a(c.x + x1 * r, c.y + y1 * r), b(c.x + x2 * r, c.y + y2 * r);
+        dl->AddLine(a, b, color, r * 0.18f);
+        dl->AddCircleFilled(a, r * 0.09f, color);  // round ends
+        dl->AddCircleFilled(b, r * 0.09f, color);
+    };
+    switch (device) {
+        case pad::Device::Xbox:
+            dl->AddCircleFilled(c, r, IM_COL32(60, 150, 50, 255));
+            line(-0.42f, 0.48f, 0, -0.52f, IM_COL32_WHITE);
+            line(0, -0.52f, 0.42f, 0.48f, IM_COL32_WHITE);
+            line(-0.27f, 0.15f, 0.27f, 0.15f, IM_COL32_WHITE);
+            break;
+        case pad::Device::PlayStation: {
+            const ImU32 blue = IM_COL32(125, 178, 232, 255);
+            dl->AddCircleFilled(c, r, IM_COL32(35, 38, 46, 255));
+            line(-0.42f, -0.42f, 0.42f, 0.42f, blue);
+            line(-0.42f, 0.42f, 0.42f, -0.42f, blue);
+            break;
+        }
+        case pad::Device::Keyboard: {
+            const ImU32 ink = IM_COL32(25, 25, 25, 255);
+            const float half = r * 0.86f;  // its corners stay inside the ring
+            dl->AddRectFilled(ImVec2(c.x - half, c.y - half), ImVec2(c.x + half, c.y + half), IM_COL32(235, 235, 235, 255), r * 0.22f);
+            line(-0.27f, -0.46f, -0.27f, 0.46f, ink);
+            line(-0.27f, -0.46f, 0.30f, -0.46f, ink);
+            line(-0.27f, 0, 0.22f, 0, ink);
+            line(-0.27f, 0.46f, 0.30f, 0.46f, ink);
+            break;
+        }
+    }
+}
+
+void draw_revive(const RevivePrompt& p, float width, float height, bool en) {
+    // The panel's font is made of pixels; this one stays sharp at any size.
+    static ImFont* const font = ImGui::GetIO().Fonts->AddFontDefaultVector();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const float u = height / 1080.0f;
+    std::string text;
+    if (p.in_reach) {
+        text = (en ? "Hold to revive " : "Mantén para revivir a ") + p.name;
+    } else {
+        text = p.name + (en ? " is down" : " ha caído");
+        if (p.distance_m >= 0) text += std::format("{}{:.0f} m", en ? ", " : ", a ", p.distance_m) + (en ? " away" : "");
+    }
+    float size = (p.in_reach ? 40.0f : 28.0f) * u;
+    ImVec2 box = font->CalcTextSizeA(size, FLT_MAX, 0, text.c_str());
+    if (box.x > width * 0.8f) {  // a very long name
+        size *= width * 0.8f / box.x;
+        box = font->CalcTextSizeA(size, FLT_MAX, 0, text.c_str());
+    }
+    const float ring = 50 * u, gap = 18 * u, middle = width / 2;
+    const float top = height * 0.68f, text_y = p.in_reach ? top + gap + 2 * ring + 14 * u : top + gap;
+    const float half = std::max(box.x / 2, p.in_reach ? ring : 0) + 1.6f * gap;
+    dl->AddRectFilled(ImVec2(middle - half, top), ImVec2(middle + half, text_y + box.y + gap), IM_COL32(10, 10, 10, 200), 16 * u);
+    dl->AddText(font, size, ImVec2(middle - box.x / 2, text_y), IM_COL32_WHITE, text.c_str());
+    if (!p.in_reach) return;
+    const ImVec2 c(middle, top + gap + ring);
+    draw_revive_button(dl, c, 34 * u, input::last_device());
+    dl->AddCircle(c, ring - 4 * u, IM_COL32(255, 255, 255, 70), 64, 8 * u);
+    const float part = std::clamp(p.progress, 0.0f, 1.0f);
+    if (part > 0) {
+        constexpr float kTop = -1.5707963f, kTurn = 6.2831853f;
+        dl->PathArcTo(c, ring - 4 * u, kTop, kTop + kTurn * part, 64);
+        dl->PathStroke(IM_COL32(245, 200, 80, 255), 8 * u);
+    }
+}
+
 }  // namespace
 
 void hud_configure(const HudOptions& options) {
@@ -145,6 +219,12 @@ void hud_set_bosses(std::vector<boss::Bar> bosses) {
     g_bosses = std::move(bosses);
 }
 
+void hud_revive(std::optional<RevivePrompt> prompt) {
+    std::lock_guard lock(g_mutex);
+    g_revive = std::move(prompt);
+    g_revive_since = GetTickCount64();
+}
+
 void hud_draw(float width, float height) {
     static bool visible = true;
     static bool f8_was_down = false;
@@ -153,11 +233,16 @@ void hud_draw(float width, float height) {
     static ULONGLONG last_diag = 0;
 
     Notice notices[kNoticeSlots];
+    std::optional<RevivePrompt> revive;
+    bool english = true;
     {
         std::lock_guard lock(g_mutex);
         for (int i = 0; i < kNoticeSlots; ++i) notices[i] = g_notices[i];
+        if (GetTickCount64() - g_revive_since <= kRevivePromptMs) revive = g_revive;
+        english = g_options.english;
     }
     const float below = draw_notice_banners(notices, width);
+    if (revive) draw_revive(*revive, width, height, english);
 
     const bool f8_down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
     if (f8_down && !f8_was_down) visible = !visible;
@@ -215,7 +300,8 @@ void hud_draw(float width, float height) {
                                : "Juegos: Ctrl+6 carrera, Ctrl+7 piedra-papel-tijera, Ctrl+8 caza, Ctrl+9 escondite");
         ImGui::TextDisabled(en ? "       Ctrl+- duel, Ctrl+= fishing, Ctrl+0 stop the game"
                                : "        Ctrl+- duelo, Ctrl+= pesca, Ctrl+0 parar el juego");
-        ImGui::TextDisabled(en ? "Partner down: stand by them and hold E" : "Companero caido: junto a el, manten E");
+        ImGui::TextDisabled(en ? "Partner down: stand by them and hold E, or A / cross on a controller"
+                               : "Companero caido: junto a el, manten E, o A / equis en el mando");
         ImGui::TextDisabled(en ? "Items: throw one away next to your friend to offer it, Ctrl+Backspace = take theirs"
                                : "Objetos: tira uno junto a tu amigo para ofrecerlo, Ctrl+Retroceso = coger el suyo");
     }

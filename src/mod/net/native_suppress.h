@@ -85,6 +85,9 @@ void suppress_copy_shown(uint32_t copy, std::span<const uint8_t> load);  // the 
 void suppress_copy_died(uint32_t copy);
 void suppress_copy_gone(uint32_t copy, bool for_good);  // not in our client; for good: the host removed it
 void suppress_copies_reset();
+// Whether the game put a copy where the host has that enemy. More that it did not than that it did: the hiding
+// stops for this session, or we would have neither our enemies nor the host's (CopyTrust).
+void suppress_copy_placed(bool placed);
 // Our own quest's enemy of the same spawn is here and quests are not shared: hiding it would block our quest, so
 // this copy must not be shown.
 bool suppress_own_stays(uint32_t copy, std::span<const uint8_t> load);
