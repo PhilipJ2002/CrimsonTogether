@@ -67,9 +67,12 @@ void learnt_load(const std::wstring& dir) {
     }
     guest_hits_learnt_put(*c);
     hits_learnt_put(*c);
+    size_t hits = 0, staggers = 0;
+    for (const auto& [act, a] : c->attacks) hits += !a.ata.empty(), staggers += !a.aar.empty();
     log::info("Learnt: loaded {} of our attacks, {} enemy defences, {} enemy attacks on us ({} enemy types), "
-              "{} reactions",
-              c->attacks.size(), c->defence.size(), c->enemy_hits.size(), c->enemy_types.size(), c->reactions.size());
+              "{} reactions, {} hit and {} stagger templates",
+              c->attacks.size(), c->defence.size(), c->enemy_hits.size(), c->enemy_types.size(), c->reactions.size(),
+              hits, staggers);
 }
 
 void learnt_save_loop(const std::wstring& dir, HANDLE stop) {

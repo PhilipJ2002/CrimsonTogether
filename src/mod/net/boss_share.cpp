@@ -34,6 +34,7 @@ constexpr uint16_t kOpNotifyHandleDeadAck = 2664;   // +0 dead
 constexpr uint16_t kOpSetAvoidByCutSceneAck = 2648;  // u8 4 | u32 user | u64 stage | u8 1 start, 0 end
 constexpr uint16_t kOpStageBranchStateAck = 2602;   // u8 4 | u32 user | u64 stage | u32 new state
 constexpr uint16_t kOpDeleteSequencerAck = 3096;    // u32 user | u64 stage | u32 StageInfo key | u8 reason
+constexpr uint16_t kOpPrepareSequencerAck = 2379;   // +9 u64 stage | +0x13 u32 StageInfo key | +0x1B u32 name hash
 constexpr uint16_t kOpVaryStatCheatReq = 2657;      // u32 key | u32 stat | u8 mode | i32 delta | u8 | u8
 constexpr uint32_t kStatHP = 0x000F4240;
 constexpr uint8_t kRemovedLoading = 19, kRemovedFar = 25;
@@ -41,6 +42,7 @@ constexpr uint64_t kNoticeAfterMs = 5000;  // a boss both of us have shows in on
 
 std::mutex g_mutex;
 boss::Fights g_fights{static_cast<uint32_t>(GetTickCount64()) ^ GetCurrentProcessId() * 2654435761u};
+std::atomic<bool> g_story_bosses{true};  // [coop] share_bosses
 // boss_fight_here() and boss_cutscene(): the game's own threads ask, every frame, and must not wait for us.
 std::atomic<uint64_t> g_fight_until{0}, g_cut_until{0};
 
@@ -56,27 +58,38 @@ T read(const uint8_t* p) {
     return v;
 }
 
+std::string boss_name(std::span<const uint8_t> load) {
+    std::string name = enemy_load::name(load);
+    if (name.find_first_not_of("? ") == std::string::npos) name.clear();  // in a language we cannot send
+    return name;
+}
+
 // g_mutex held. Our own boss's load. Only one that a stage placed is shared as a boss. What else carries a boss's
-// character (the open world's uniques, a twin of ours) is shared as an enemy, or else is kept (Fights::on_kept).
+// character (the open world's uniques, a twin of ours) is shared as an enemy, or else is kept (Fights::on_kept) and,
+// if a sequence placed it, shared as well (Fights::on_found).
 void on_load(std::span<const uint8_t> load, uint64_t now) {
     const auto head = enemy_load::read_head(load);
     if (!head || head->owner || !keys::is_game_world_key(head->key) || !enemy_load::is_excluded_variant(head->variant)) return;
     if (const auto stage = boss::stage_of(load)) {
-        std::string name = enemy_load::name(load);
-        if (name.find_first_not_of("? ") == std::string::npos) name.clear();  // in a language we cannot send
-        g_fights.on_load(head->key, stage->hash, head->variant, stage->id, std::move(name), now);
+        g_fights.on_load(head->key, stage->hash, head->variant, stage->id, boss_name(load), now);
         return;
     }
     // A camp member is its camp's business (native_suppress.cpp holds it with its leader).
     const auto tail = enemy_load::parse_tail(load);
     const bool kept = !(tail && tail->parent) && !enemy_twin::own_spawn(load);
+    // Only a kept one: any other may be hidden for the host's copy, which must then not wait for it.
+    const auto found = kept && g_story_bosses ? boss::found_stage(load) : std::nullopt;
+    if (found) g_fights.on_found(head->key, found->hash, head->variant, found->id, boss_name(load), now);
     if (kept) g_fights.on_kept(head->key, head->variant);
     static std::set<uint32_t> told;
     if (told.size() < 64 && told.insert(head->variant).second) {
-        log::info("Boss: {} (character {}, 0x{:08X}) is of no stage we can read (origin '{}', faction {}, type {}, {} B): "
-                  "not shared as a boss; {}",
-                  enemy_load::name(load), head->variant, head->key, static_cast<char>(enemy_load::origin(load).kind),
-                  head->faction, head->type, load.size(),
+        const auto origin = enemy_load::origin(load);
+        const auto at = enemy_load::origin_at(load);
+        log::info("Boss: {} (character {}, 0x{:08X}): origin '{}' 0x{:08X}/{} (stage field {} B after T0), faction {}, "
+                  "type {}, {} B; {}; {}",
+                  enemy_load::name(load), head->variant, head->key, static_cast<char>(origin.kind), origin.id, origin.sub,
+                  at && at->stage ? at->stage - at->t0 : 0, head->faction, head->type, load.size(),
+                  found ? "shared with the other player's once our game runs that sequence" : "not shared as a boss",
                   kept ? "ours stays and a copy of the host's waits" : "a copy of the host's may stand in for ours");
     }
 }
@@ -120,6 +133,9 @@ void observe(uint16_t op, const uint8_t* p, size_t n, uint32_t own) {
             if (n >= 17 && p[0] == 4) g_fights.on_stage_step(read<uint64_t>(p + 5), now);
             return;
         case kOpDeleteSequencerAck: return g_fights.on_sequence_deleted({p, n}, now);
+        case kOpPrepareSequencerAck:
+            if (n >= 0x1F) g_fights.on_sequence(read<uint32_t>(p + 0x1B), now);
+            return;
         default: return;
     }
 }
@@ -165,6 +181,8 @@ void boss_set_hp_scale(float k) {
     g_fights.set_scale(k);
 }
 
+void boss_set_story_bosses(bool on) { g_story_bosses = on; }
+
 void boss_observe_s2c(const uint8_t* packet, size_t size) {
     if (size < 5) return;
     static bool was_loading = false;
@@ -180,7 +198,8 @@ void boss_observe_s2c(const uint8_t* packet, size_t size) {
         case kOpNotifyHandleDeadAck:
         case kOpSetAvoidByCutSceneAck:
         case kOpStageBranchStateAck:
-        case kOpDeleteSequencerAck: break;
+        case kOpDeleteSequencerAck:
+        case kOpPrepareSequencerAck: break;
         default:
             if (!began) return;
     }

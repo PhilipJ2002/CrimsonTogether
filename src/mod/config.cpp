@@ -72,6 +72,8 @@ constexpr wchar_t kDefaultIni[] =
     L"; 1 = share quests and boss fights. Works only if you BOTH turn it on, and only once both save folders\r\n"
     L"; were copied (as above): the other player's progress goes into your save too.\r\n"
     L"share_story=0\r\n"
+    L"; 1 = the subtitles of each other's conversations are shown on screen too (0 = neither sent nor shown)\r\n"
+    L"share_subtitles=1\r\n"
     L"; Sideways offset of the other player in metres (0 = exact position)\r\n"
     L"offset_m=0\r\n";
 
@@ -207,17 +209,20 @@ Config load_config(const std::wstring& ini_path) {
         std::min(read_uint(ini_path, L"coop", L"delay_floor_ms", c.coop_delay_floor_ms), c.coop_delay_ms);
     c.coop_save_backup = read_uint(ini_path, L"coop", L"save_backup", 1) != 0;
     c.coop_share_story = read_uint(ini_path, L"coop", L"share_story", 0) != 0;
+    c.coop_share_bosses = read_uint(ini_path, L"coop", L"share_bosses", 0) != 0;
     c.coop_offset_m = read_metres(ini_path, L"coop", L"offset_m", c.coop_offset_m);
     // On by default, here, in the kit files and in the launcher: two rides on 31-12 (30 s and 165 s) without a
     // fault or a crash.
     c.coop_horse_wanted = read_uint(ini_path, L"coop", L"horse", 1) != 0;
     c.coop_horse = c.coop_horse_wanted;
     c.coop_show_pet = read_uint(ini_path, L"coop", L"show_pet", 0) != 0;
+    c.coop_copy_poses = read_uint(ini_path, L"coop", L"copy_poses", 0) != 0;
     c.coop_equip = read_uint(ini_path, L"coop", L"equip", 1) != 0;
     c.coop_ride_follow = read_uint(ini_path, L"coop", L"ride_follow", 1) != 0;
     c.coop_damage = read_uint(ini_path, L"coop", L"damage", 0) != 0;
     c.coop_map_pin = read_uint(ini_path, L"coop", L"map_pin", 1) != 0;
     c.coop_quick_chat = read_uint(ini_path, L"coop", L"quick_chat", 1) != 0;
+    c.coop_share_subtitles = read_uint(ini_path, L"coop", L"share_subtitles", 1) != 0;
     c.coop_partner_revive = read_uint(ini_path, L"coop", L"partner_revive", 1) != 0;
     c.voice_enabled = read_uint(ini_path, L"voice", L"enabled", 1) != 0;
     c.voice_ptt_key = static_cast<int>(read_uint(ini_path, L"voice", L"ptt_key", 0x05));
@@ -227,12 +232,14 @@ Config load_config(const std::wstring& ini_path) {
     c.coop_enemies_target_copy = read_uint(ini_path, L"coop", L"enemies_target_copy", 0) != 0;
     c.coop_guest_hits = read_uint(ini_path, L"coop", L"guest_hits", 0) != 0;
     c.coop_guest_hit_stagger = read_uint(ini_path, L"coop", L"guest_hit_stagger", 0) != 0;
+    c.coop_relay_knocks = read_uint(ini_path, L"coop", L"relay_knocks", 0) != 0;
     c.coop_player_hit_react = read_uint(ini_path, L"coop", L"player_hit_react", 0) != 0;
     c.coop_player_hit_lethal = read_uint(ini_path, L"coop", L"player_hit_lethal", 0) != 0;
     c.coop_time_sync = static_cast<int>(std::min(read_uint(ini_path, L"coop", L"time_sync", 0), 2u));
     c.dev_time_sync_key = read_uint(ini_path, L"dev", L"time_sync_key", 0) != 0;
     c.coop_enemy_auto = read_uint(ini_path, L"coop", L"enemy_auto", 1) != 0;
     c.coop_finish_arrow = read_uint(ini_path, L"coop", L"finish_arrow", 0) != 0;
+    c.coop_finish_swing = read_uint(ini_path, L"coop", L"finish_swing", 0) != 0;
     c.coop_enemy_hp_scale = read_float(ini_path, L"coop", L"enemy_hp_scale", 1.5f, 1.0f, 4.0f);
     c.dev_rope_piece_lookup = read_uint(ini_path, L"dev", L"rope_piece_lookup", 0) != 0;
     c.coop_guest_loot = read_uint(ini_path, L"coop", L"guest_loot", 0) != 0;

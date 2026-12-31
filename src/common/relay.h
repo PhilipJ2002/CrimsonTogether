@@ -166,6 +166,7 @@ public:
     size_t rooms() const { return rooms_.size(); }
     size_t bans() const;
     size_t waiting_rooms() const { return waiting_.size(); }
+    size_t logged_rooms() const { return taken_logged_ms_.size() + waiting_logged_ms_.size(); }  // once-a-minute lines
     const Stats& stats() const { return stats_; }
     // 12-09 (a player: an old second copy of the mod held the room as host and nobody could tell from here):
     // who takes and loses a room's host place, and who is refused because someone holds it. Rooms show as a

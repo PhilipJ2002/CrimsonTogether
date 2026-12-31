@@ -609,7 +609,10 @@ void RelayCore::leave(const Endpoint& from, std::vector<Out>& out) {
     Room& room = rooms_.at(key);
     const int slot = slot_of(room, from);
     if (slot >= 0) free_slot(room, slot, out);
-    if (room.mask() == 0) rooms_.erase(key);
+    if (room.mask() == 0) {
+        taken_logged_ms_.erase(key);  // or every room opened and left would stay in it for good
+        rooms_.erase(key);
+    }
 }
 
 std::string RelayCore::tag_of(uint64_t room_key) const {

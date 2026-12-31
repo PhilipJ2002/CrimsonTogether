@@ -85,6 +85,7 @@ std::optional<PlayerSnapshot> PlayerReader::read() {
 
     auto actor = resolve_actor();
     if (!actor) return std::nullopt;
+    const uint32_t key = game::read<uint32_t>(*actor + off::kActor_Key).value_or(0);
 
     auto components = read_ptr(*actor + off::kActor_ComponentTable);
     if (!components) return fail("component table missing");
@@ -126,6 +127,7 @@ std::optional<PlayerSnapshot> PlayerReader::read() {
                           last_failure_);
         }
         PlayerSnapshot snap;
+        snap.key = key;
         snap.position = *world;
         snap.local_position = math::sub(*world, *origin);
         snap.chunk_origin = *origin;
@@ -145,6 +147,7 @@ std::optional<PlayerSnapshot> PlayerReader::read() {
     }
 
     PlayerSnapshot snap;
+    snap.key = key;
     snap.position = math::add(t->local, *origin);
     snap.local_position = t->local;
     snap.chunk_origin = *origin;

@@ -50,12 +50,15 @@ float draw_notice_banners(const Notice (&notices)[kNoticeSlots], float width) {
     for (const auto& n : notices) {
         if (n.text.empty() || now - n.since > n.banner_ms) continue;
         const auto slot = static_cast<NoticeSlot>(&n - notices);
-        const std::string line = slot == NoticeSlot::Chat || slot == NoticeSlot::Item ? n.text : "Crimson Together: " + n.text;
-        const ImVec2 size = ImGui::CalcTextSize(line.c_str());
+        const bool own_words = slot == NoticeSlot::Chat || slot == NoticeSlot::Item || slot == NoticeSlot::Subtitle;
+        const std::string line = own_words ? n.text : "Crimson Together: " + n.text;
+        const float wrap = width * 0.6f;  // a subtitle can be a few sentences long
+        const ImVec2 size = ImGui::CalcTextSize(line.c_str(), nullptr, false, wrap);
         const ImVec2 a((width - size.x) / 2 - 12, y), b((width + size.x) / 2 + 12, y + size.y + 10);
         dl->AddRectFilled(a, b, IM_COL32(15, 15, 15, 215), 4.0f);
         dl->AddRect(a, b, n.warn ? IM_COL32(240, 170, 60, 255) : IM_COL32(90, 200, 120, 255), 4.0f, 2.0f);
-        text_shadowed(dl, ImVec2(a.x + 12, y + 5), IM_COL32_WHITE, line.c_str());
+        dl->AddText(nullptr, 0.0f, ImVec2(a.x + 13, y + 6), kShadow, line.c_str(), nullptr, wrap);
+        dl->AddText(nullptr, 0.0f, ImVec2(a.x + 12, y + 5), IM_COL32_WHITE, line.c_str(), nullptr, wrap);
         y = b.y + 6;
     }
     return y;
@@ -309,6 +312,7 @@ void hud_draw(float width, float height) {
         // An offer that ran out cannot be taken, and what the Chat line says is soon no longer so.
         const auto slot = static_cast<NoticeSlot>(&n - notices);
         const bool passes = slot == NoticeSlot::Item || slot == NoticeSlot::Chat;
+        if (slot == NoticeSlot::Subtitle) continue;  // too long for the panel, and gone in seconds
         if (n.text.empty() || (passes && GetTickCount64() - n.since > n.banner_ms)) continue;
         ImGui::TextColored(n.warn ? ImVec4(1, 0.7f, 0.25f, 1) : ImVec4(0.45f, 0.85f, 0.55f, 1), "%s", n.text.c_str());
     }

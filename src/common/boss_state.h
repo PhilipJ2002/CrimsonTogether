@@ -22,6 +22,9 @@
 // spawn | u32 fight | u32 with | u32 dealt | u32 hp (millionths of its maximum) |
 // u8 flags | u8 length | name }: all the sender has to tell, every time.
 // Pure logic, unit-tested.
+//
+// Build 4090: the stage's place in a load is not known, so it is searched for (found_stage) and believed only once
+// our own game has started a sequence of that name (Fights::on_found).
 
 #include <algorithm>
 #include <climits>
@@ -127,6 +130,7 @@ inline constexpr uint64_t kLingerMs = 180000;  // how a fight ended is told this
 inline constexpr uint64_t kCutsceneMs = 300000;
 inline constexpr uint64_t kCutStartMs = 3000;  // the stage's step into a cutscene, and blows on their way, come this late
 inline constexpr size_t kMaxTracked = 256;
+inline constexpr size_t kMaxSequences = 4096;  // names of sequences our game has started
 
 // The stage that placed this actor, from its load (T0+1043): the hash of the stage's name, the same in both
 // games, and an id. enemy_load::origin() only knows the ids of the ambient stages, 0x2...; a quest's should
@@ -143,6 +147,13 @@ inline std::optional<Stage> stage_of(std::span<const uint8_t> load) {
     std::memcpy(&s.id, load.data() + *t0 + 1047, 4);
     if (!s.hash || !s.id || s.id >> 29 > 2) return std::nullopt;
     return s;
+}
+// 4090: the sequence that enemy_load::origin() finds by search, its name's hash and element id. A search can take
+// other bytes for one: see Fights::on_found.
+inline std::optional<Stage> found_stage(std::span<const uint8_t> load) {
+    const auto o = enemy_load::origin(load);
+    if (o.kind != enemy_load::OriginKind::Sequence) return std::nullopt;
+    return Stage{o.id, o.sub};
 }
 
 // Something for the game to do, outside of any lock.
@@ -167,12 +178,38 @@ public:
     void set_scale(float k) { scale_ = coop_scaling::clamp_scale(k); }
 
     // ---- what our own game says
-    // A boss or unique of ours that no copy may stand in for (enemy_twin::own_spawn) and whose stage we cannot read,
-    // as every one on 4090: nothing is shared about it, but the host's copy of that character waits, and while blows
-    // go between it and our player so do the host's quest steps.
-    // shortcut: a named enemy of ours that is no quest's boss counts the same; until a 4090 load's stage can be read.
+    // A boss or unique of ours that no copy may stand in for (enemy_twin::own_spawn), as every one a quest or scene
+    // brought in on 4090: the host's copy of that character waits, and while blows go between it and our player so do
+    // the host's quest steps. Whether anything about it is shared is on_found's business.
+    // shortcut: a named enemy of ours that is no quest's boss counts the same; until a 4090 load says which is which.
     void on_kept(uint32_t key, uint32_t variant) {
         if (kept_.size() < kMaxTracked || kept_.count(key)) kept_[key] = variant;
+    }
+
+    // One whose stage was searched for (found_stage): shared from when our game has started a sequence of that name,
+    // which comes a moment after the load, so bytes taken for a stage never tie two different fights together.
+    // Call on_kept for it too.
+    void on_found(uint32_t key, uint32_t stage, uint32_t variant, uint32_t sub, std::string name, uint64_t now) {
+        if (sequences_.count(stage)) return on_load(key, stage, variant, sub, std::move(name), now);
+        if (waiting_.size() < kMaxTracked || waiting_.count(key)) {
+            waiting_[key] = {{stage, variant, sub}, std::move(name)};
+        }
+    }
+    // Our game started a sequence (PrepareSequencerAck): the hash of its name.
+    // shortcut: after kMaxSequences different ones in a run no new one counts, and its boss stays each player's own.
+    void on_sequence(uint32_t hash, uint64_t now) {
+        if (sequences_.size() < kMaxSequences) sequences_.insert(hash);
+        if (!sequences_.count(hash)) return;
+        for (auto it = waiting_.begin(); it != waiting_.end();) {
+            if (it->second.stage != hash) {
+                ++it;
+                continue;
+            }
+            const uint32_t key = it->first;
+            Waiting w = std::move(it->second);
+            it = waiting_.erase(it);  // before on_load, which may look in here
+            on_load(key, w.stage, w.variant, w.sub, std::move(w.name), now);
+        }
     }
 
     void on_load(uint32_t key, uint32_t stage, uint32_t variant, uint32_t sub, std::string name, uint64_t now) {
@@ -193,6 +230,7 @@ public:
     // `left`: a loading screen or the distance took it, not its stage.
     void on_removed(uint32_t key, uint64_t now, bool left = false) {
         kept_.erase(key);
+        waiting_.erase(key);
         Own* b = find(key);
         if (!b) return;
         // A boss whose stage keeps it from dying just goes at its last bit when it is beaten, some behind a
@@ -498,6 +536,9 @@ private:
         Fight f;
         bool alive() const { return loaded && !dead; }
     };
+    struct Waiting : Boss {
+        std::string name;
+    };
     struct Won {
         Report boss;  // theirs that fell
         uint64_t ms = 0;
@@ -559,8 +600,7 @@ private:
         const auto k = kept_.find(key);
         if (k == kept_.end()) return;
         if (now >= kept_until_) {
-            note("blows with our 0x{:08X} (character {}), of no stage we can read: the host's quest steps wait", key,
-                 k->second);
+            note("blows with our own 0x{:08X} (character {}): the host's quest steps wait", key, k->second);
         }
         kept_until_ = now + kFightMs;
     }
@@ -703,6 +743,8 @@ private:
 
     std::vector<Own> mine_;
     std::map<uint32_t, uint32_t> kept_;  // key -> character (on_kept)
+    std::map<uint32_t, Waiting> waiting_;  // key -> a found stage whose sequence has not started (on_found)
+    std::set<uint32_t> sequences_;         // names of those that have
     uint64_t kept_until_ = 0;
     std::vector<Report> theirs_;  // their last message, kept when the link is lost (blow)
     std::vector<Won> won_;        // theirs fell, ours has not

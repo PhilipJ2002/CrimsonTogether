@@ -761,6 +761,46 @@ void test_boss() {
         s.origin = 'Q', s.b4090 = true;
         CHECK(!boss::stage_of(make_load(s)));
     }
+    {   // 4090: the stage is searched for in the load, and believed once our game has started a sequence of that name.
+        LoadSpec s;
+        s.origin = 'Q', s.b4090 = true;
+        const auto found = boss::found_stage(make_load(s));
+        CHECK(found && found->hash == 0x343A74A6 && found->id == 5);
+        for (const char other : {'S', 'F', '-', '?'}) {
+            s.origin = other;
+            CHECK(!boss::found_stage(make_load(s)));
+        }
+        boss::Fights a(1), b(2);
+        const auto meet = [&](boss::Fights& f) {
+            f.on_found(7, 0x343A74A6, 60010, 5, "Ludvig", 1000);
+            f.on_kept(7, 60010);
+        };
+        meet(a);
+        a.on_sequence(0x11111111, 1000);  // another one: not ours
+        a.on_struck_us(7, 2000);
+        CHECK(!a.take_message(2000) && a.own_here(60010, 2000));
+        a.on_sequence(0x343A74A6, 3000);
+        CHECK(a.own_here(60010, 3000));
+        a.on_hp(7, 9000000, 10000000, true, 4000);
+        a.on_receipt(7, 1000000, 4000);
+        const auto sent = a.take_message(5000);
+        CHECK(sent && boss::decode(*sent) && boss::decode(*sent)->at(0).dealt > 0.09);
+        if (!sent || !boss::decode(*sent)) return;
+        b.on_sequence(0x343A74A6, 500);  // the sequence first works too
+        meet(b);
+        b.on_message(*boss::decode(*sent), 5000);
+        CHECK(b.step(true, 5000).empty());  // nothing comes off before our own player and it have met
+        b.on_struck_us(7, 6000);
+        b.on_message(*boss::decode(*sent), 6000);
+        const auto orders = b.step(true, 9000);
+        CHECK(orders.size() == 1 && orders[0].key == 7 && orders[0].hp == 1);  // 1 HP first: its maximum is not told yet
+        boss::Fights gone(3);  // removed before its sequence started: never shared, and no longer ours
+        meet(gone);
+        gone.on_removed(7, 1500);
+        gone.on_sequence(0x343A74A6, 2000);
+        gone.on_struck_us(7, 2500);
+        CHECK(!gone.take_message(3000) && !gone.own_here(60010, 3000));
+    }
     {   // the stage in a load
         LoadSpec s;
         s.origin = 'Q';

@@ -27,6 +27,7 @@
 #include "common/exit_marker.h"
 #include "common/field_time.h"
 #include "common/inject_clock.h"
+#include "common/journal.h"
 #include "common/layout_search.h"
 #include "common/load_transform.h"
 #include "common/enemy_copy_move.h"
@@ -36,6 +37,7 @@
 #include "common/copy_retry.h"
 #include "common/key_context.h"
 #include "common/load_records.h"
+#include "common/log_mark.h"
 #include "common/clock.h"
 #include "common/fx_shot.h"
 #include "common/fx_state.h"
@@ -62,13 +64,16 @@
 #include "common/hit_batch.h"
 #include "common/enemy_twin.h"
 #include "common/people.h"
+#include "common/person_log.h"
 #include "common/loot_request.h"
 #include "common/weather_state.h"
+#include "common/subtitle.h"
 #include "common/item_offer.h"
 #include "common/pad_state.h"
 #include "common/pair_state.h"
 #include "common/traffic_stats.h"
 #include "common/udp.h"
+#include "mod/game/layer_guard.h"
 #include "mod/game/safe_memory.h"
 #include "mod/net/remote_puppet.h"
 
@@ -952,6 +957,42 @@ void test_learnt_file() {
         CHECK(back->reactions.at(50031ull << 32 | 0xC1ECDAEC).blows == 5);
         CHECK(learnt::format(*back, kBuild) == learnt::format(*learnt::parse(learnt::format(*back, kBuild), kBuild), kBuild));
     }
+    {   // Reaction templates: written after the numbers, read back checked.
+        namespace hb = hit_batch;
+        hb::Bytes hit(208, 0);
+        hit[8] = 0xF7, hit[0xC5] = 0x68, hit[0xCB] = 4;
+        hb::Bytes r(hb::kAarSize, 0), b(hb::kBuffSize, 0);
+        hb::put(r, hb::kAarRestriction, uint32_t{0x79156D1B}), hb::put(b, hb::kBuffId, uint32_t{1104});
+        const uint64_t act = hb::act_key(0x68, 4);
+        LearntCombat with = c;
+        auto& t = with.attacks[act];
+        t.blows = 1;
+        const auto kept = hb::portable_ata(hit.data(), hit.size());
+        CHECK(kept && hb::portable_stagger(r, b));
+        if (kept) {
+            t.ata = *kept, t.aar = r, t.buff = b;
+            with.last_stagger = act;
+            const std::string file = learnt::format(with, kBuild);
+            const auto again = learnt::parse(file, kBuild);
+            CHECK(again && again->last_stagger == act && again->attacks.at(act).ata == *kept);
+            CHECK(again && again->attacks.at(act).aar == r && again->attacks.at(act).buff == b);
+            // A line under another attack's name, cut short or not hex is left out.
+            const size_t at = file.find("ata 00000068 4 ");
+            CHECK(at != std::string::npos);
+            const std::string line = file.substr(at, file.find('\n', at) - at);
+            const std::string head = "crimson-together-learnt 1\nbuild 6AB28F00\n", hex = line.substr(15);
+            for (const std::string& bad : {"ata 00000069 4 " + hex, line.substr(0, line.size() - 2),
+                                           line.substr(0, line.size() - 2) + "ZZ", "stagger 00000068 4 " + hex}) {
+                const auto x = learnt::parse(head + bad + "\n", kBuild);
+                CHECK(x && x->attacks.empty());
+            }
+            // A full file drops templates, never numbers.
+            for (uint32_t i = 0; i < learnt::kMaxEntries - 8; ++i) with.attacks[hb::act_key(i + 1000, 0)] = t;
+            const std::string full = learnt::format(with, kBuild);
+            const auto all = learnt::parse(full, kBuild);
+            CHECK(full.size() <= learnt::kMaxFileBytes && all && all->attacks.size() == with.attacks.size());
+        }
+    }
     // Another game build, not our file, nothing: ignored.
     CHECK(!learnt::parse(text, kBuild + 1));
     CHECK(!learnt::parse("hello\nbuild 6AB28F00\n", kBuild));
@@ -1049,6 +1090,25 @@ std::vector<uint8_t> make_load(const LoadSpec& s) {
     const uint16_t len = static_cast<uint16_t>(v.size() - 2);
     std::memcpy(v.data(), &len, 2);
     return v;
+}
+
+// The load of bleed_bandit_4090.inc: hex, and zN. for N zero bytes.
+std::vector<uint8_t> bandit_load() {
+    const std::string_view text =
+#include "bleed_bandit_4090.inc"
+        ;
+    std::vector<uint8_t> load;
+    for (size_t i = 0; i < text.size();) {
+        if (text[i] == 'z') {
+            const size_t dot = text.find('.', i);
+            load.resize(load.size() + std::stoul(std::string(text.substr(i + 1, dot - i - 1))));
+            i = dot + 1;
+        } else {
+            load.push_back(static_cast<uint8_t>(std::stoul(std::string(text.substr(i, 2)), nullptr, 16)));
+            i += 2;
+        }
+    }
+    return load;
 }
 
 void test_enemy_zone_predicate() {
@@ -1204,20 +1264,7 @@ void test_enemy_zone_predicate() {
     }
     {
         // One of a camp of 4090 that both fought on the second evening, his whole load as the game sent it.
-        const std::string_view text =
-#include "bleed_bandit_4090.inc"
-            ;
-        std::vector<uint8_t> load;
-        for (size_t i = 0; i < text.size();) {
-            if (text[i] == 'z') {
-                const size_t dot = text.find('.', i);
-                load.resize(load.size() + std::stoul(std::string(text.substr(i + 1, dot - i - 1))));
-                i = dot + 1;
-            } else {
-                load.push_back(static_cast<uint8_t>(std::stoul(std::string(text.substr(i, 2)), nullptr, 16)));
-                i += 2;
-            }
-        }
+        std::vector<uint8_t> load = bandit_load();
         const auto h = read_head(load);
         CHECK(load.size() == 8240 && h && h->faction == 1000016 && name(load) == "Bleed Bandit");
         const auto at = origin_at(load);
@@ -1245,7 +1292,8 @@ void test_enemy_zone_predicate() {
         };
         for (const auto& keys : {std::vector<uint32_t>{0xB0100BFA}, std::vector<uint32_t>{0xB0100BFA, 0xB0100BFB}}) {
             auto l = holding(keys, 20);
-            CHECK(strip_docked(l) == static_cast<int>(keys.size()) && l == bare);
+            std::vector<uint32_t> gone;
+            CHECK(strip_docked(l, &gone) == static_cast<int>(keys.size()) && l == bare && gone == keys);
         }
         for (auto odd : {holding({0xB0100BFA}, 12), holding({0xB0100BFA, 5}, 20)}) {  // not whole: said, and left alone
             const auto before = odd;
@@ -1654,6 +1702,7 @@ void test_enemy_zone_machine() {
 #include "coop_scaling_tests.inc"
 #include "revive_tests.inc"
 #include "pad_tests.inc"
+#include "log_mark_tests.inc"
 #include "minigames_tests.inc"
 #include "ride_math_tests.inc"
 #include "character_no_tests.inc"
@@ -1663,6 +1712,7 @@ void test_enemy_zone_machine() {
 #include "edge_arrow_tests.inc"
 #include "copy_retry_tests.inc"
 #include "key_context_tests.inc"
+#include "layer_guard_tests.inc"
 #include "pet_tests.inc"
 #include "share_gate_tests.inc"
 #include "story_tests.inc"
@@ -1671,11 +1721,14 @@ void test_enemy_zone_machine() {
 #include "enemy_twin_tests.inc"
 #include "loot_request_tests.inc"
 #include "people_tests.inc"
+#include "person_log_tests.inc"
 #include "weather_tests.inc"
+#include "subtitle_tests.inc"
 #include "item_offer_tests.inc"
 #include "fx_tests.inc"
 #include "pair_tests.inc"
 #include "smooth_tests.inc"
+#include "junk_tests.inc"
 
 }  // namespace
 
@@ -1745,6 +1798,7 @@ int main() {
     test_revive();
     test_rescue();
     test_pad();
+    test_log_mark();
     test_minigames();
     test_minigames_feed();
     test_minigames_duel();
@@ -1762,18 +1816,23 @@ int main() {
     test_exit_marker();
     test_share_gate();
     test_story();
+    test_journal();
     test_boss();
     test_hits();
     test_enemy_twin();
     test_enemy_pos();
     test_zone_pick();
     test_people();
+    test_person_log();
     test_loot_request();
     test_weather();
+    test_subtitles();
     test_item_offer();
     test_pair();
     test_step_thinner();
     test_safe_read_memory_given_back();
+    test_layer_guard();
+    test_junk();
     if (g_failures == 0) std::printf("All tests passed\n");
     return g_failures == 0 ? 0 : 1;
 }

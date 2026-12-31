@@ -20,6 +20,7 @@ constexpr ULONGLONG kXboxLookMs = 1000;  // one empty slot this often (the game 
 constexpr ULONGLONG kSonyLookMs = 3000;
 
 std::atomic<pad::Device> g_device{pad::Device::Keyboard};
+bool g_mark = false;  // the reading thread's
 
 using GetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 
@@ -54,6 +55,7 @@ pad::Reading read_xbox(ULONGLONG now) {
         const XINPUT_GAMEPAD& g = state.Gamepad;
         const auto away = [](SHORT v) { return v > 10000 || v < -10000; };
         out.revive |= (g.wButtons & XINPUT_GAMEPAD_A) != 0;
+        out.mark |= (g.wButtons & XINPUT_GAMEPAD_BACK) != 0;  // View
         out.used |= g.wButtons || g.bLeftTrigger > 60 || g.bRightTrigger > 60 || away(g.sThumbLX) || away(g.sThumbLY) ||
                     away(g.sThumbRX) || away(g.sThumbRY);
     }
@@ -160,7 +162,13 @@ bool revive_held() {
     const pad::Reading xbox = read_xbox(now), sony = read_sony(now);
     g_device = pad::last_used(g_device, keys_used(), xbox.used, sony.used);
     held = down('E') || xbox.revive || sony.revive;
+    g_mark = xbox.mark || sony.mark;
     return held;
+}
+
+bool mark_held() {
+    revive_held();  // reads the devices when the last reading is old
+    return g_mark;
 }
 
 pad::Device last_device() { return g_device; }

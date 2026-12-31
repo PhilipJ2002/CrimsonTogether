@@ -260,7 +260,7 @@ const std::vector<uint8_t>& solo_party() {
 // The first list of the Skill component (4090: reader exe+0x21AD390): 03 04 FF FF FF FF | u32 n | n x {u32 key,
 // 4 x u32} | 4 x u32 | u32 | u32 | u16 FFFF. In 2976 an entry was the key alone: with only that gone, the game could
 // not unpack any of 9 copies (31 Dec).
-int strip_docked(std::vector<uint8_t>& load) {
+int strip_docked(std::vector<uint8_t>& load, std::vector<uint32_t>* removed) {
     static const uint8_t kHead[6] = {0x03, 0x04, 0xFF, 0xFF, 0xFF, 0xFF};
     constexpr size_t kEntry = 20, kToMark = 24;
     for (size_t i = 5; i + 14 <= load.size(); ++i) {
@@ -273,6 +273,7 @@ int strip_docked(std::vector<uint8_t>& load) {
         for (size_t at = first; at < end; at += kEntry) {
             if (!net::keys::is_game_world_key(u32_at(load.data() + at))) return -1;
         }
+        for (size_t at = first; removed && at < end; at += kEntry) removed->push_back(u32_at(load.data() + at));
         std::memset(load.data() + i + 6, 0, 4);
         load.erase(load.begin() + static_cast<ptrdiff_t>(first), load.begin() + static_cast<ptrdiff_t>(end));
         return static_cast<int>(n);
@@ -284,6 +285,45 @@ std::optional<OriginAt> origin_at(std::span<const uint8_t> load) {
     const auto t0 = find_t0(load);
     if (!t0) return std::nullopt;
     return t0->b4090 ? fields_4090(load, t0->at) : OriginAt{t0->at, t0->at + 390, t0->at + 1043};
+}
+
+uint32_t stage_number(std::span<const uint8_t> load) {
+    const auto at = origin_at(load);
+    if (!at || at->t0 + 54 > load.size() || !u32_at(load.data() + at->t0 + 42)) return 0;
+    const uint32_t stage = u32_at(load.data() + at->t0 + 50);
+    return (stage & 0xF0000000u) == 0x20000000u && (stage & 0x0FFFFFFFu) ? stage : 0;
+}
+
+uint32_t restore_schedule(std::vector<uint8_t>& load, uint64_t identity, uint32_t stage) {
+    if (identity_kind(identity) != OriginKind::Schedule || !(stage & 0x1FFFFFFF)) return 0;
+    const auto at = origin_at(load);
+    if (!at || at->t0 + 54 > load.size()) return 0;
+    const auto hash = static_cast<uint32_t>((identity & 0x00FFFFFFFFFFFFFFu) >> 24);
+    const auto element = static_cast<uint32_t>(identity & 0xFFFFFFu);
+    static const uint8_t kCut[10] = {};  // the hash, the element and the low half of the stage number
+    if (!hash || std::memcmp(load.data() + at->t0 + 42, kCut, sizeof kCut) != 0) return 0;
+    uint16_t high;
+    std::memcpy(&high, load.data() + at->t0 + 52, sizeof high);
+    if ((high & 0xF000) != 0x2000) return 0;
+    // The stage's component names it again, some 1,000 bytes on: the hash (cut there too), the element and the whole
+    // number (6 of 6 dumped loads, one place each).
+    size_t again = 0;
+    for (size_t i = at->t0 + 200; i + 12 <= load.size(); ++i) {
+        const uint32_t n = u32_at(load.data() + i + 8);
+        if (u32_at(load.data() + i) || u32_at(load.data() + i + 4) != element || (n >> 16) != high || !(n & 0xFFFF)) {
+            continue;
+        }
+        if (again) return 0;  // two places look like it
+        again = i;
+    }
+    if (!again) return 0;
+    const uint32_t theirs = u32_at(load.data() + again + 8);
+    for (const size_t off : {at->t0 + 42, again}) {
+        std::memcpy(load.data() + off, &hash, 4);
+        std::memcpy(load.data() + off + 4, &element, 4);
+        std::memcpy(load.data() + off + 8, &stage, 4);
+    }
+    return theirs;
 }
 
 std::optional<size_t> t0_offset(std::span<const uint8_t> load) {

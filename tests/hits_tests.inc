@@ -11,6 +11,9 @@ void test_hits() {
         put32(f, hb::kFrameAccessor + 2, 0x2E437BC0), put32(f, hb::kFrameAccessor + 8, 25);
         const auto h = hb::frame_head(f.data(), f.size());
         CHECK(h && h->act == hb::act_key(0x2E437BC0, 25) && h->type == 0 && h->tag == 7);
+        // Attack data, or a target: maybe a blow. Neither: not one.
+        CHECK(hb::may_be_blow(0, 0) && hb::may_be_blow(0, 1) && hb::may_be_blow(3, 1));
+        CHECK(!hb::may_be_blow(7, 0) && !hb::may_be_blow(3, 0));
         CHECK(!hb::frame_head(f.data(), f.size() - 1) && !hb::frame_head(f.data(), 0));
         f[hb::kFrameAccessor] = 1;  // a projectile's accessor does not fit in these bytes
         CHECK(!hb::frame_head(f.data(), f.size()));
@@ -120,6 +123,39 @@ void test_hits() {
         b = b0;
         hb::retarget(a, b, kOther, 0, 5, std::nullopt, 0);  // no position, no clock: the real ones stay
         CHECK(std::equal(b.begin() + 0x29, b.end(), b0.begin() + 0x29));
+    }
+    {   // the knock buff of the other player's enemy, onto our copy of it: only a hit reaction about that copy alone
+        constexpr uint32_t kCopy = 0xB01F0003;
+        Bytes good(77, 0);
+        for (size_t at : {size_t{0x00}, size_t{0x1C}}) put32(good, at, kCopy);
+        put32(good, 0x04, 1107), put32(good, 0x49, 1107), put32(good, 0x0C, 1), put32(good, 0x14, 0x80000005);
+        put32(good, 0x18, kOwn);
+        good[0x20] = 0x27, good[0x35] = 5, good[0x36] = 2, good[0x38] = 1;  // +0x20 as captured on 2976
+        Bytes b = good, none;
+        CHECK(hb::is_knock_buff(good.data(), good.size()) && hb::clean_knock_buff(b, kCopy));
+        CHECK(b[0x20] == 0x2C);  // whatever came, the game gets 4090's "none"
+        b[0x20] = good[0x20];
+        CHECK(b == good);  // and nothing else changed
+        CHECK(!hb::clean_knock_buff(b, kCopy + 1) && b == good && !hb::clean_knock_buff(none, kCopy));
+        const auto bad = [&](size_t at, uint8_t v) {
+            Bytes x = good;
+            x[at] = v;
+            return !hb::clean_knock_buff(x, kCopy);
+        };
+        CHECK(bad(0x00, 9) && bad(0x1C, 9));                  // about somebody else
+        CHECK(bad(0x49, 0x52));                               // two buffs named
+        Bytes damage = good;
+        put32(damage, 0x04, 1021), put32(damage, 0x49, 1021);
+        CHECK(!hb::is_knock_buff(damage.data(), damage.size()) && !hb::clean_knock_buff(damage, kCopy));
+        CHECK(bad(0x08, 1) && bad(0x0C, 5) && bad(0x10, 2));  // a level or a count no hit buff had
+        CHECK(bad(0x21, 1) && bad(0x22, 1));                  // a tagged actor
+        CHECK(bad(0x35, 200) && bad(0x37, 2) && bad(0x38, 0) && bad(0x4C, 1));
+        b = good;
+        put32(b, 0x14, 0);
+        CHECK(!hb::clean_knock_buff(b, kCopy));  // no instance
+        b = good;
+        put32(b, 0x29, 0x7FC00000);
+        CHECK(!hb::clean_knock_buff(b, kCopy));  // NaN
     }
     {   // a layout that moved is said once; one odd message among good ones never is
         hb::LayoutCheck moved, fine;
@@ -474,6 +510,33 @@ void test_hits() {
         CHECK(!hb::finisher_target(arrow.data(), arrow.size(), kOwn));
         CHECK(!hb::finisher_target(melee.data(), melee.size(), kOwn));
     }
+    {   // [coop] finish_swing: which blow of ours stands in for the finisher's answer, and how it arrives
+        Bytes hard = ata(0, kOther, kOwn);
+        hard[8] = 0xF7;
+        put_v(hard, 0x2D, {0, 0, 3});
+        put_v(hard, 0x71, {100, 100, 100});
+        hb::put(hard, 0x41, 9.0f);
+        Bytes soft = hard;
+        hb::put(soft, 0x41, 1.0f);
+        CHECK(hb::better_swing(hard, {}) && hb::better_swing(soft, hard) && hb::better_swing(soft, soft));
+        CHECK(!hb::better_swing(hard, soft));
+        Bytes blocked = soft, still = soft;
+        blocked[8] = 0xE7;
+        put_v(still, 0x2D, {0, 0, 0});
+        Bytes projectile = ata(1, kOther, kOwn);
+        projectile[8] = 0xF7;
+        put_v(projectile, 0x2D, {0, 0, 3});
+        CHECK(!hb::better_swing(blocked, {}) && !hb::better_swing(still, {}) && !hb::better_swing(projectile, {}));
+
+        const auto got = hb::swing_at(soft, kEnemy, kTheirCopy, {0, 0, 0}, {5, 0, 0}, proto::Quat{});
+        CHECK(got && got->size() == soft.size());
+        if (got) {  // shorter than the 219 B answer it replaces, on this enemy, from this side
+            CHECK(got->size() < 219);
+            CHECK(hb::u32_at(got->data()) == kEnemy && hb::u32_at(got->data() + 4) == kTheirCopy);
+            CHECK(near_v(*got, 0x71, 5, 1, 0) && near_v(*got, 0x2D, 3, 0, 0) && near_v(*got, 0x97, 0, 1, 0));
+        }
+        CHECK(!hb::swing_at({}, kEnemy, kTheirCopy, {0, 0, 0}, {5, 0, 0}, proto::Quat{}));
+    }
     // ---- their enemies' blows on us
     const auto us_at = [](int64_t hp, int64_t max) {
         hb::OurHp us;
@@ -529,6 +592,37 @@ void test_hits() {
         CHECK(us.corpse(90000));
         us.told(100000, 100000, true, 90000);
         CHECK(!us.corpse(90000) && !us.died);
+    }
+    {   // at full HP since we came in our server has said nothing: the game's figure lets the first blow land
+        hb::OurHp us;
+        us.seen(0, 0, 10);  // its stats were not read
+        CHECK(us.hp == -1 && !us.from_game);
+        us.seen(300000, 300000, 20);
+        CHECK(us.hp == 300000 && us.max == 300000 && us.from_game);
+        CHECK(blow(us, 26000, 1000).damage == 26000);
+        us.seen(274000, 300000, 1010);  // the game has it already, our server's answer not yet: counted once
+        CHECK(us.left(1010) == 274000);
+        us.told(274000, 300000, true, 1020);
+        CHECK(!us.from_game && us.sent.empty() && us.left(1020) == 274000);
+        us.seen(5000, 300000, 1030);  // from then on only the server's word
+        CHECK(us.hp == 274000);
+    }
+    {   // nothing judged on the game's figure kills or takes the last HP, and it follows the game meanwhile
+        hb::OurHp us;
+        us.seen(20000, 300000, 10);
+        const auto first = blow(us, 90000, 1000), second = blow(us, 90000, 1100);
+        CHECK(first.damage == 19000 && !first.lethal && !second.damage && !second.lethal);
+        us.seen(9000, 300000, 1100 + hb::kLandsMs);  // no answer came: the game's newer figure
+        CHECK(us.hp == 9000 && !blow(us, 90000, 1100 + hb::kLandsMs).lethal);
+        us.seen(0, 300000, 1100 + 2 * hb::kLandsMs);  // dead by something the server did not say
+        CHECK(us.hp == -1 && !us.from_game);
+    }
+    {   // a load: the HP from before is forgotten, and the game's stands in without killing
+        auto us = us_at(20000, 300000);
+        blow(us, 5000, 1000);
+        us.loading();
+        us.seen(300000, 300000, 1500);
+        CHECK(us.from_game && us.hp == 300000 && !blow(us, 90000, 2000).lethal);
     }
     {   // Many fights, half of them with enemies of our own world too: the requests alone never take us to 0, and we
         // always die in the end.
@@ -608,5 +702,86 @@ void test_hits() {
         CHECK(std::string_view(base(0, 0, 0, 24000).source) == "their basic attack");
         CHECK(base(0, 0, 0, 0).hp == 13 && base(-1, 0, 0, -24000).hp == 13);
         CHECK(base(0, 0, 0, INT32_MAX).hp == 120);
+    }
+    {   // What lasts into another session: two blows that differ only in what is not kept leave the same template.
+        uint32_t seed = 7;
+        const auto noise = [&](size_t n) {
+            Bytes b(n);
+            for (auto& v : b) seed = seed * 1664525u + 1013904223u, v = static_cast<uint8_t>(seed >> 24);
+            return b;
+        };
+        Bytes hit = ata(0, kEnemy, kOwn);
+        hit[0x2C] = 0;
+        hb::put(hit, 0x2D, proto::Vec3{3, 2, 4});
+        hb::put(hit, 0x71, proto::Vec3{100, 50, 100});
+        hb::put(hit, 0x7D, proto::Vec3{101, 50, 100});
+        const auto kept = hb::portable_ata(hit.data(), hit.size());
+        CHECK(kept && kept->size() == hit.size());
+        if (kept) {
+            CHECK(hb::portable_ata(kept->data(), kept->size()) == kept);  // the file is checked with it too
+            CHECK(hb::act_of(kept->data() + hb::kAtaAccessor) == hb::act_of(hit.data() + hb::kAtaAccessor));
+            // Every byte of it that is not listed here is the old blow's in no way.
+            const std::pair<size_t, size_t> mine[] = {{0x08, 1}, {0x10, 1}, {0x20, 1}, {0x24, 4},  {0x2C, 13},
+                                                      {0x41, 8}, {0x65, 2}, {0x6C, 1}, {0x71, 24}, {0x89, 2},
+                                                      {0xC3, 6}, {0xCB, 4}};
+            Bytes other = noise(hit.size());
+            for (const auto& [at, n] : mine) std::copy_n(hit.begin() + at, n, other.begin() + at);
+            CHECK(hb::portable_ata(other.data(), other.size()) == kept);
+            const proto::Vec3 zero{};
+            CHECK(hb::u32_at(kept->data()) == 0 && hb::u32_at(kept->data() + 4) == 0);
+            CHECK(std::memcmp(kept->data() + 0x8B, &zero, 12) == 0 && std::memcmp(kept->data() + 0x97, &zero, 12) == 0);
+            CHECK((*kept)[0xC9] == 0 && (*kept)[0xCA] == 0 && (*kept)[0xCF] == 0);
+            uint64_t struck = 0;
+            std::memcpy(&struck, kept->data() + 0x39, 8);
+            CHECK(struck != 0);  // the client skips the knock of a blow at time 0
+        }
+        // Only a clean blow of an action: not blocked, not a projectile's, not another size.
+        Bytes blocked = hit;
+        blocked[8] = 0x84;
+        CHECK(!hb::portable_ata(blocked.data(), blocked.size()));
+        const Bytes arrow = ata(1, kEnemy, kOwn);
+        CHECK(!hb::portable_ata(arrow.data(), arrow.size()));
+        CHECK(!hb::portable_ata(hit.data(), hit.size() - 1) && !hb::portable_ata(nullptr, 0));
+        // Sent at another enemy it comes out as the blow itself would, turned too.
+        hit[0x2C] = 1;
+        hb::put(hit, 0x28, 2.5f);
+        const auto turns = hb::portable_ata(hit.data(), hit.size());
+        CHECK(turns.has_value());
+        if (turns) {
+            Bytes a = hit, b = *turns;
+            const proto::Vec3 at{-20, 3, 8}, from{-21, 3, 10};
+            hb::place_hit(a, at), hb::place_hit(b, at);
+            CHECK(hb::aim(a, from, at, proto::Quat{}) && hb::aim(b, from, at, proto::Quat{}));
+            for (const size_t f : {0x28, 0x2D, 0x31, 0x35, 0x68, 0x71, 0x75, 0x79, 0x7D, 0x81, 0x85, 0x8B, 0x97, 0xA7}) {
+                float x = 0, y = 0;
+                std::memcpy(&x, a.data() + f, 4), std::memcpy(&y, b.data() + f, 4);
+                CHECK(std::fabs(x - y) < 0.001f);
+            }
+        }
+        // The same for a stagger: restriction, attack and levels; retarget() writes the rest.
+        Bytes r = aar(kEnemy, kOwn, 77), b = buff(kEnemy, kOwn, 77, 1104);
+        CHECK(hb::portable_stagger(r, b));
+        const auto keep = [&](const Bytes& from, size_t n, std::initializer_list<std::pair<size_t, size_t>> at) {
+            Bytes other = noise(n);
+            for (const auto& [i, len] : at) std::copy_n(from.begin() + i, len, other.begin() + i);
+            return other;
+        };
+        Bytes r2 = keep(r, r.size(), {{0x2C, 8}, {0x3D, 4}});
+        Bytes b2 = keep(b, b.size(), {{4, 4}, {0x0C, 1}, {0x10, 1}, {0x20, 1}, {0x35, 4}});
+        CHECK(hb::portable_stagger(r2, b2) && r2 == r && b2 == b);
+        CHECK(hb::u32_at(r.data()) == 0 && hb::u32_at(r.data() + 0x41) == 0 && hb::u32_at(b.data() + 0x18) == 0);
+        hb::retarget(r, b, kOther, kTheirCopy, 0x8000F001, std::nullopt, 0);
+        CHECK(hb::pairs(r, b.data(), b.size()));
+        Bytes odd = buff(kEnemy, kOwn, 77, 1021), odd_r = aar(kEnemy, kOwn, 77);  // damage, not a stagger
+        const Bytes before = odd;
+        CHECK(!hb::portable_stagger(odd_r, odd) && odd == before);
+    }
+    {
+        // Our finisher from (10, 0, 10) on an enemy 3 m along +x and 4 m along +z.
+        const cdmp::proto::Vec3 from{10, 0, 10}, at{13, 1, 14};
+        const auto hit = hb::finisher_dir(from, at, false), arrow = hb::finisher_dir(from, at, true);
+        CHECK(std::abs(hit.x + 0.6f) < 1e-3f && hit.y == 0 && std::abs(hit.z + 0.8f) < 1e-3f);  // back to the attacker
+        CHECK(std::abs(arrow.x - 0.6f) < 1e-3f && std::abs(arrow.z - 0.8f) < 1e-3f);           // the way it flies
+        CHECK(hb::finisher_dir(at, at, false).x == 0);
     }
 }

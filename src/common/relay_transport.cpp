@@ -118,7 +118,7 @@ bool RelayTransport::handle(std::span<const uint8_t> bytes, std::span<uint8_t> b
             note_status(a->status);
             joined_ = a->status == relay::Status::Ok && a->slot < relay::kSlots;
             slot_ = joined_ ? a->slot : relay::kNoSlot;
-            if (joined_ && a->max_guests) max_guests_ = a->max_guests;
+            if (joined_ && a->max_guests) max_guests_ = std::min(a->max_guests, relay::kMaxGuests);
             if (a->token != token_) {
                 token_ = a->token;
                 join_now_ = joined_;  // echo it once in: the relay then sends us broadcasts too

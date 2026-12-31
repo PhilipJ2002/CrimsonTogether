@@ -15,6 +15,7 @@
 #include "common/equip_state.h"
 #include "common/fx_state.h"
 #include "common/quick_chat.h"
+#include "common/subtitle.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/render/hud.h"
 #include "mod/game/offsets.h"
@@ -37,6 +38,7 @@
 #include "mod/net/remote_puppet.h"
 #include "mod/net/share_state.h"
 #include "mod/net/story_share.h"
+#include "mod/net/subtitle_share.h"
 #include "mod/net/time_sync.h"
 #include "mod/net/troc_sniffer.h"
 #include "mod/net/weather_sync.h"
@@ -247,8 +249,14 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     if (connected && g_ready) {
         send_enemies();
         for (auto& ev : enemy_take_actions()) session_.send_event(std::move(ev), now_ms);
-        for (auto& ev : hits_take_events()) session_.send_event(std::move(ev), now_ms);
-        for (auto& ev : guest_hits_take_events()) session_.send_event(std::move(ev), now_ms);
+        for (auto& ev : hits_take_events()) {
+            note_hit(hit_out_, ev, now_ms);
+            session_.send_event(std::move(ev), now_ms);
+        }
+        for (auto& ev : guest_hits_take_events()) {
+            note_hit(hit_out_, ev, now_ms);
+            session_.send_event(std::move(ev), now_ms);
+        }
     }
     enemy_set_linked(connected && g_ready && !apart_);
     update_enemy_zone(connected && g_ready && !apart_, local_pos, now_ms);
@@ -299,6 +307,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
     }
     items_tick(local_in_world_, now_ms);
     send_all(proto::RelKind::Item, items_take_outgoing);
+    if (same_world()) send_all(proto::RelKind::Subtitle, subtitles_take_outgoing);
     send_out();  // what came in meanwhile
     {
         // The enemy work's share of a loop (analisis-ia2/P3 §5), every 10 s.
@@ -1241,7 +1250,24 @@ void CoopLink::on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
     }
 }
 
+// A line their game wrote under a conversation: on our screen, when we stand near enough to be part of it.
+void CoopLink::on_subtitle(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
+    constexpr float kEarshot = 60.0f;  // shortcut: a fixed reach; make it a setting if talks get missed
+    std::string not_here = same_world() ? "" : "not in the same area";
+    const uint32_t own = capture_own_player_key();
+    const auto at = own ? game::actor_world_position(own) : std::nullopt;
+    if (const auto& rs = session_.remote_state(); not_here.empty() && rs && at) {
+        const float metres = std::hypot(at->x - rs->pos.x, at->y - rs->pos.y, at->z - rs->pos.z);
+        if (metres > kEarshot) not_here = std::format("{:.0f} m apart", metres);
+    }
+    const auto line = subtitles_on_message(bytes, now_ms, not_here);
+    if (!line) return;
+    render::hud_notice(render::NoticeSlot::Subtitle, partner_or("The other player") + "'s talk - " + *line, false,
+                       subtitle::banner_ms(*line), true);
+}
+
 void CoopLink::on_chat(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
+    if (const auto mark = log_mark::decode(bytes)) return on_mark(*mark, now_ms);
     const auto m = quick_chat::decode(bytes);
     if (!m) return;
     if (apart_ && (m->kind == quick_chat::Kind::Ping || m->kind == quick_chat::Kind::RaceStart)) return;
@@ -1281,6 +1307,110 @@ void CoopLink::on_chat(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
     const std::string line = who + ": " + quick_chat::kMessages[m->id];
     render::hud_notice(render::NoticeSlot::Chat, line, false, 8000, true);
     log::info("Co-op: quick chat from '{}': {}", who, quick_chat::kMessages[m->id]);
+}
+
+// ---- Log marks (log_mark.h) ------------------------------------------------------------------
+
+void CoopLink::make_mark(uint32_t now_ms) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    const log_mark::Msg m{++marks_, ((t.wHour * 60u + t.wMinute) * 60u + t.wSecond) * 1000u + t.wMilliseconds};
+    const bool sent = session_.state() == ClientSession::State::Connected &&
+                      session_.send_reliable(proto::RelKind::Chat, log_mark::encode(m), now_ms);
+    const std::string to = sent ? "sent to " + partner_or("the other player") : std::string("not sent: no connection");
+    log::warn("=== MARK {} at {} (our clock), made here, {} ===", m.number, log_mark::clock_text(m.time_ms), to);
+    log_mark_state(m.number, now_ms);
+    render::hud_notice(render::NoticeSlot::Chat, std::format("Mark {} written, {}", m.number, to), !sent, 4000, true);
+}
+
+void CoopLink::on_mark(const log_mark::Msg& m, uint32_t now_ms) {
+    marks_ = std::max(marks_, m.number);
+    // Each writes many lines. Not one a second: after a stall several real ones arrive together.
+    while (!marks_in_.empty() && now_ms - marks_in_.front() > 10000) marks_in_.pop_front();
+    if (marks_in_.size() >= 6) return;
+    marks_in_.push_back(now_ms);
+    const std::string who = partner_or("the other player");
+    log::warn("=== MARK {} at {} (their clock), made by '{}' ===", m.number, log_mark::clock_text(m.time_ms), who);
+    log_mark_state(m.number, now_ms);
+    render::hud_notice(render::NoticeSlot::Chat, std::format("{} made mark {}", who, m.number), false, 4000, true);
+}
+
+void CoopLink::note_hit(Hit& h, const proto::GameEvent& ev, uint32_t now_ms) {
+    const bool on_enemy = ev.kind == proto::EventKind::GuestHit;
+    if ((!on_enemy && ev.kind != proto::EventKind::PlayerHit) || ev.payload.size() < 8) return;
+    // Both kinds begin with u32 copy key | u32 attack.
+    std::memcpy(&h.copy, ev.payload.data(), 4);
+    std::memcpy(&h.attack, ev.payload.data() + 4, 4);
+    h.ms = now_ms ? now_ms : 1;
+    h.on_enemy = on_enemy;
+}
+
+// One picture of our side, to hold against the other player's for the same mark.
+// shortcut: quest steps, loot and items on their way are not in it; add them when a mark leaves one of those open.
+void CoopLink::log_mark_state(uint32_t number, uint32_t now_ms) {
+    const auto at = [](const std::optional<proto::Vec3>& p) {
+        return p ? std::format("({:.1f}, {:.1f}, {:.1f})", p->x, p->y, p->z) : std::string("unknown");
+    };
+    const auto hp = [](int64_t v) { return v >= 0 ? std::to_string(v / 1000) : std::string("?"); };
+    const int64_t hp_max = hits_own_hp_max();  // 0 = not known
+    const bool linked = session_.state() == ClientSession::State::Connected;
+    const uint32_t own = capture_own_player_key();
+    const auto me = own && local_in_world_ ? game::actor_world_position(own) : std::nullopt;
+    log::info("Mark {}: {}, {} (rtt {:.0f} ms) | in the world {} | loading {} | paused {} | another area {} | down: "
+              "us {}, them {}",
+              number, session_.role() == ClientSession::Role::Responder ? "host" : "guest",
+              linked ? "connected" : "not connected", session_.stats().rtt_ms, local_in_world_ ? "yes" : "no",
+              sniffer_world_loading() ? "yes" : "no", puppet_local_paused() ? "yes" : "no", apart_ ? "yes" : "no",
+              revive_dead_.dead ? "yes" : "no", reviver_.partner_down ? "yes" : "no");
+    log::info("Mark {}: us at {}, hp {} of {}, {}", number, at(me), hp(hits_own_hp()), hp(hp_max ? hp_max : -1),
+              capture_own_mounted() ? "mounted or carried" : "on foot");
+
+    std::string them = "nothing from them";
+    std::optional<proto::Vec3> says;
+    if (const auto& rs = session_.remote_state(); rs && linked) {
+        says = rs->pos;
+        them = std::format("they say {}, hp {:.0f} of {:.0f}", at(says), rs->health, rs->health_max);
+    }
+    std::string copy;
+    if (const auto p = puppet_spawned() ? puppet_position() : std::nullopt) {
+        copy = "their copy here at " + at(p);
+        if (says) {
+            const float dx = p->x - puppet_offset_m() - says->x, dy = p->y - says->y, dz = p->z - says->z;
+            copy += std::format(", {:.1f} m from where they say", std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+    } else {
+        const char* why = !linked                  ? "not connected"
+                          : apart_                  ? "they are in another area"
+                          : sniffer_world_loading() ? "our game loads"
+                          : !local_in_world_        ? "we are not in the world"
+                          : puppet_spawned()        ? "asked for, not in the game yet"
+                          : remote_silent_          ? "nothing heard from them for a while"
+                          : remote_spawn_ && !deadline_reached(now_ms, copy_wait_until_ms_) ? "a pause after failed loads"
+                          : remote_spawn_           ? "about to load"
+                          : !last_spawn_            ? "their character's data has not come"
+                                                    : "it was removed";
+        copy = std::format("their copy not here: {} (failed loads in a row: {})", why, copy_failures_);
+    }
+    log::info("Mark {}: {} | {}", number, them, copy);
+
+    size_t queued = 0;
+    {
+        std::lock_guard lock(outbox_mutex_);
+        queued = outbox_.size();
+    }
+    log::info("Mark {}: waiting: relays held for one still missing {}, our events not sent yet {} | {}", number,
+              ordered_held_.size(), queued, describe());
+    const auto hit = [now_ms](const Hit& h) {
+        return h.ms ? std::format("{:.1f} s ago, {} (copy 0x{:08X}, attack 0x{:08X})", (now_ms - h.ms) / 1000.0,
+                                  h.on_enemy ? "a player's blow on an enemy" : "an enemy's blow on a player", h.copy,
+                                  h.attack)
+                    : std::string("none yet");
+    };
+    // Received, not applied: what became of it is in the hit modules' own lines (capped).
+    log::info("Mark {}: last hit sent: {} | last hit received: {}", number, hit(hit_out_), hit(hit_in_));
+    log::info("Mark {}: of ours hidden {}, enemy zone: {}", number, suppress_hidden_count(),
+              suppress_zone_on() ? suppress_hud_text() : std::string("off here"));
+    for (const auto& line : enemy_mark_lines()) log::info("Mark {}: {}", number, line);
 }
 
 // Quests and boss fights for both (share_gate.h): give our own answer, switch sharing on or off,
@@ -1570,6 +1700,8 @@ bool CoopLink::accepts(proto::RelKind kind) const {
         case proto::RelKind::People:
         case proto::RelKind::Story:
             return !host;
+        case proto::RelKind::CopyPose:
+            return host;
         default:
             return true;
     }
@@ -1597,6 +1729,7 @@ void CoopLink::on_event(const proto::GameEvent& ev, uint32_t now_ms) {
         return;
     }
     if (ev.kind == proto::EventKind::PlayerHit) {  // about us, not the copy
+        note_hit(hit_in_, ev, now_ms);
         if (same_world()) hits_on_event(ev, delay_ms_);
         return;
     }
@@ -1609,6 +1742,7 @@ void CoopLink::on_event(const proto::GameEvent& ev, uint32_t now_ms) {
         return;
     }
     if (ev.kind == proto::EventKind::GuestHit) {  // about our enemies
+        note_hit(hit_in_, ev, now_ms);
         if (same_world()) guest_hits_on_event(ev, delay_ms_);
         return;
     }
@@ -1717,6 +1851,8 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         if (!apart_) enemy_on_twin(msg.bytes);
     } else if (msg.kind == proto::RelKind::People) {
         if (!apart_) enemy_on_people(msg.bytes);
+    } else if (msg.kind == proto::RelKind::CopyPose) {
+        enemy_on_pose(msg.bytes);
     } else if (msg.kind == proto::RelKind::EnemyState) {
         enemy_on_state(msg.bytes, delay_ms_);
     } else if (msg.kind == proto::RelKind::EnemyRemove) {
@@ -1740,6 +1876,8 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         if (strict_roles_ && !apart_) pairs_on_message(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Item) {
         items_on_message(msg.bytes, now_ms);
+    } else if (msg.kind == proto::RelKind::Subtitle) {
+        on_subtitle(msg.bytes, now_ms);
     } else if (msg.kind == proto::RelKind::Loading) {
         if (const auto place = PlayerPlace::decode(msg.bytes)) {
             if (place->scene && !their_place_.scene) {

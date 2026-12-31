@@ -74,6 +74,16 @@ struct Origin {
     uint32_t sub = 0;  // element id, sequence id or camp slot
 };
 Origin origin(std::span<const uint8_t> load);
+// A schedule's person sits and works by the clips its schedule slot hands it (exe 4090: vf13 0xB92980 of
+// ClientSequencerPlayDataActorComponent). Its load names the running stage (hash, element, stage number) twice, and
+// the sender cuts the first two. The number counts in each game on its own (31 Dec: one quest stage was 356 at the
+// host's, 347 at the guest's), so only a load of our own game names our stage.
+// stage_number: the one a schedule's load names, 0: none.
+uint32_t stage_number(std::span<const uint8_t> load);
+// Puts the hash and element of `identity` and our `stage` number in both places of a load the sender cut. Returns
+// the sender's number; 0, load unchanged: no schedule's identity, not such a load, or its second place not found.
+// shortcut: an element id over 24 bits would read wrong (spawn_identity overlaps it with the hash); seen: 0 to 484.
+uint32_t restore_schedule(std::vector<uint8_t>& load, uint64_t identity, uint32_t stage);
 // Where these fields are in the load (they moved with the builds); nullopt: no T0. The schedule is at t0 + 42 in all.
 struct OriginAt {
     size_t t0 = 0;
@@ -92,8 +102,8 @@ std::optional<PartyBlock> find_party(std::span<const uint8_t> load, uint32_t own
 const std::vector<uint8_t>& solo_party();
 
 // Removes the list of gimmicks docked on an enemy (an item in its hand). Returns how many went, 0 if it has none,
-// -1 if they cannot be removed whole (then the load must not be sent).
-int strip_docked(std::vector<uint8_t>& load);
+// -1 if they cannot be removed whole (then the load must not be sent). `removed` gets their keys.
+int strip_docked(std::vector<uint8_t>& load, std::vector<uint32_t>* removed = nullptr);
 // T0 in the builds before 4090, for who reads the stage at T0 + 1043; 4090 has it elsewhere (origin_at).
 std::optional<size_t> t0_offset(std::span<const uint8_t> load);
 

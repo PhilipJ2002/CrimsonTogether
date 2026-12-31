@@ -20,13 +20,16 @@
 #include "common/enemy_pos.h"
 #include "common/enemy_twin.h"
 #include "common/enemy_zone.h"
+#include "common/fx_state.h"
 #include "common/hit_batch.h"
 #include "common/keys.h"
 #include "common/load_records.h"
 #include "common/people.h"
+#include "common/person_log.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
 #include "mod/game/offsets.h"
+#include "mod/game/safe_memory.h"
 #include "mod/log.h"
 #include "mod/net/boss_share.h"
 #include "mod/net/local_capture.h"
@@ -130,6 +133,10 @@ std::map<uint32_t, uint64_t> g_at_us;
 // wait_default instead while they are not fighting.
 std::set<uint32_t> g_schedule_spawned;
 uint64_t g_schedule_actions_calmed = 0;  // schedule-only actions made wait_default (under g_mutex)
+// Copy keys whose copy holds its schedule's clips at the other player's (RelKind::CopyPose): their sit and work
+// actions go as they are.
+// shortcut: an action whose clip is not the schedule slot's (a free bench) would show an A-pose there.
+std::set<uint32_t> g_posing;
 std::map<uint32_t, uint32_t> g_pose_of;  // its schedule pose action (the first that follows none, before a fight)
 constexpr uint32_t kActionWaitDefault = 0x26107D3C;
 std::set<uint32_t> g_refused;          // could not be copied safely (riders...): not retried
@@ -202,6 +209,7 @@ bool valid_size(uint16_t op, size_t n) {
         case kOpRotateActorReq: return n == kRotateActorReqSize;
         case kOpAttackTargetAck: return n >= 0xA0 && n <= 0x400;
         case kOpApplyActionRestrictionAck: return n == off::kAarSize;  // 69 on 3840 [77]
+        case fx::kOpApplyBuff: return n == hit_batch::kBuffSize;       // knock buffs only (inject_knock)
         case kOpVaryHPAck: return n == 92;
         case kOpNotifyHandleDeadAck: return n == 19;
         default: return false;
@@ -209,6 +217,7 @@ bool valid_size(uint16_t op, size_t n) {
 }
 
 std::atomic<bool> g_receive_enabled{false};
+std::atomic<bool> g_relay_knocks{false};  // [coop] relay_knocks
 // A copy waiting for its turn to be loaded (enemy_tick), with the state
 // messages about it that came meanwhile (its HP is sent right behind it).
 struct WaitingCopy {
@@ -224,6 +233,11 @@ struct WaitingCopy {
     bool ours_back = false;          // so long that ours stands there again meanwhile
     uint64_t came_ms = 0;
     const char* held_by = "its turn";  // what it waited for last
+    const char* told = nullptr;        // the held_by last logged for a long wait
+    uint64_t identity = 0;             // the host's EnemyTwin for it
+    bool scheduled = false;            // it went in with its schedule put back ([coop] copy_poses)
+    std::string schedule_note;         // for the "clips:" line: what became of its schedule
+    uint64_t hid_ours_ms = 0;          // ours of the same was told to go before this one loads
     std::span<const uint8_t> load() const { return std::span(spawn).subspan(8, u32_at(spawn.data() + 4)); }
 };
 std::map<uint32_t, WaitingCopy> g_copies;   // the copies loaded here, by key
@@ -231,6 +245,8 @@ std::mutex g_copies_keys;                   // held to add or remove one, and by
 std::map<uint32_t, uint32_t> g_copy_variant;  // copy key -> its enemy variant (load +0x18), for loot_twin
 std::map<uint32_t, uint64_t> g_report_due;  // copy key -> when to log where it is
 std::map<uint32_t, int> g_report_tries;     // copy key -> looks while it was still not placed
+std::map<uint32_t, uint64_t> g_told_identity;  // copy key -> its EnemyTwin, until its EnemySpawn comes
+bool g_copy_poses = false;                     // [coop] copy_poses
 
 uint64_t now_ms() { return GetTickCount64(); }
 
@@ -417,7 +433,9 @@ uint32_t alloc_copy_key_locked() {
         const uint32_t copy = kEnemyCopyBase + id;
         bool used = false;
         for (const auto& [k, c] : g_sent) used = used || c == copy;
-        if (!used) return copy;
+        if (used) continue;
+        g_posing.erase(copy);  // said of the copy that had this key before
+        return copy;
     }
     return 0;
 }
@@ -456,6 +474,8 @@ uint32_t residual_key_locked(const Bytes& v, size_t from, uint32_t self, size_t*
     }
     return 0;
 }
+
+void dump_load(const char* what, uint32_t copy, const Bytes& load);
 
 // Turns `load` (keys already translated) into a solo enemy named only by
 // `copy`. False (with `why`) when it cannot be done safely: then it is not sent.
@@ -518,7 +538,12 @@ bool sanitize_load(Bytes& load, uint32_t copy, std::string& why) {
         left = residual_key_locked(load, 5, copy, &at);
     }
     if (left) {
-        why = std::format("actor 0x{:08X} still named at +{}", left, at);
+        why = std::format("actor 0x{:08X} still named at +{} of \"{}\"", left, at, enemy_load::name(load));
+        // Which field that is, is not known (31 Dec: +250 x16, +203, +181), so none is zeroed by offset: it moves with
+        // the name's length, and the game's reader (exe 4090 +0x19EED50) has no field starting at +250 for a 12-letter
+        // name and empty strings. The name is said, and the first load of each place written, to settle it.
+        static std::set<size_t> dumped;  // shortcut: told apart by the offset alone, 4 a session
+        if (dumped.size() < 4 && dumped.insert(at).second) dump_load("not copied", copy, load);
         return false;
     }
     why = std::format("parent 0x{:08X} and {} children removed, {}, Target+198 x{}{}", tail->parent,
@@ -559,6 +584,7 @@ bool on_mount_locked(const uint8_t* action) {
 // Caller holds g_mutex. Maps a relayed message (payload, keys translated);
 // false if a key of our world is still in it (then it is dropped).
 uint64_t g_dropped_messages = 0;
+std::map<uint16_t, uint32_t> g_dropped_by_op;
 bool map_message_locked(uint16_t op, Bytes& v, uint32_t self) {
     switch (op) {
         case kOpStartActionReq:
@@ -571,11 +597,14 @@ bool map_message_locked(uint16_t op, Bytes& v, uint32_t self) {
             map_field_locked(v, 0x04, false), map_field_locked(v, 0xBC, false), map_field_locked(v, 0xCE, false);
             break;
         case kOpApplyActionRestrictionAck: map_field_locked(v, off::kAarSource, false); break;
+        case fx::kOpApplyBuff: map_field_locked(v, hit_batch::kBuffSource, false); break;
         default: break;
     }
     size_t at = 0;
     if (const uint32_t left = residual_key_locked(v, 4, self, &at)) {
-        if (g_dropped_messages++ % 50 == 0) {
+        // The first of each message too, or one kind's drops hide another's.
+        if (g_dropped_messages++ % 50 == 0 || g_dropped_by_op[op] < 6) {
+            ++g_dropped_by_op[op];
             log::info("Enemy relay: message {} about 0x{:08X} dropped: actor 0x{:08X} at +{} [{} dropped]", op, self,
                       left, at, g_dropped_messages);
         }
@@ -609,14 +638,39 @@ void log_own_clips_locked(uint32_t key, uint32_t action) {
     log::info("Enemy relay: clips: our own 0x{:08X} holds {} with schedule action 0x{:08X}", key, *clips, action);
 }
 
+// Trace bags (common/person_log.h Replaced), under g_mutex. As it happens and as their copy is sent are counted apart,
+// or the sends take the lines before anybody puts anything down.
+std::map<uint32_t, uint32_t> g_carried;  // a thing (bag, tool: a load of type 7) -> the copied actor it is named with
+person_log::Replaced g_replaced_live{400}, g_replaced_at_send{200};
+
+// Caller holds g_mutex. `prev` and `next` as our game had them, before they became wait_default.
+void trace_replaced_locked(uint32_t key, uint32_t prev, uint32_t next, bool at_send) {
+    uint32_t thing = 0;
+    for (const auto& [t, actor] : g_carried) {
+        if (actor == key) thing = t;
+    }
+    if (!(at_send ? g_replaced_at_send : g_replaced_live).take(key, prev, next, thing != 0)) return;
+    static const bool told = [] {
+        log::info("Trace bags: which schedule action of a person is replaced on their copy (putting a bag down or "
+                  "picking it up may be one)? One line per person and change; note the time when you see a bag move.");
+        return true;
+    }();
+    const auto load = g_loads.find(key);
+    log::info("Trace bags: person 0x{:08X} \"{}\"{} schedule action 0x{:08X}>0x{:08X} is wait_default on their copy{}",
+              key, load == g_loads.end() ? std::string() : enemy_load::name(load->second),
+              thing ? std::format(" (carries 0x{:08X})", thing) : std::string(), prev, next,
+              at_send ? " (as the copy is sent)" : "");
+}
+
 // Caller holds g_mutex. On a copy's main-layer StartActionReq (+4 the action
 // before, +8 the new one): a schedule-only action becomes wait_default, and
 // so does standing up from one while not fighting (the copy already stands).
 // Then the learnt pose (other builds): a schedule-spawned enemy's pose action
 // (one that follows no action: +4 = 0) while it is not fighting becomes
 // wait_default; only that pose action (and its repeats), of a human (type 3).
-void calm_pose_locked(Bytes& req, uint32_t key) {
+void calm_pose_locked(Bytes& req, uint32_t key, bool person, bool at_send) {
     if (req.size() < 12) return;
+    if (const auto s = g_sent.find(key); s != g_sent.end() && g_posing.count(s->second)) return;
     {
         const uint32_t prev = u32_at(req.data() + 4), next = u32_at(req.data() + 8);
         const bool from_schedule = prev && is_schedule_only(prev);
@@ -633,6 +687,7 @@ void calm_pose_locked(Bytes& req, uint32_t key) {
             changed = true;
         }
         if (changed) {
+            if (person) trace_replaced_locked(key, prev, next, at_send);
             if (++g_schedule_actions_calmed <= 10 || g_schedule_actions_calmed % 100 == 0) {
                 log::info("Enemy relay: 0x{:08X} schedule action 0x{:08X}>0x{:08X} sent as wait_default ({} so far)", key,
                           prev, next, g_schedule_actions_calmed);
@@ -656,8 +711,49 @@ void calm_pose_locked(Bytes& req, uint32_t key) {
         pose = g_pose_of.emplace(key, next).first;
     }
     if (next != pose->second || (prev != 0 && prev != pose->second)) return;
+    if (person) trace_replaced_locked(key, prev, next, at_send);
     std::memcpy(req.data() + 4, &kActionWaitDefault, 4);
     std::memcpy(req.data() + 8, &kActionWaitDefault, 4);
+}
+
+std::string hex_of(const Bytes& v, size_t from, size_t n) {
+    std::string s;
+    for (size_t i = from; i < v.size() && i < from + n; ++i) s += std::format("{:02X}", v[i]);
+    return s;
+}
+
+// What our game says about a copied actor that we do not forward (common/person_log.h). All under g_mutex.
+person_log::Caps g_unrelayed;
+constexpr size_t kMaxCarried = 256;
+
+// Caller holds g_mutex. `thing` is docked on `actor`, or its load names it.
+void note_carried_locked(uint32_t thing, uint32_t actor) {
+    if (g_carried.size() >= kMaxCarried) g_carried.clear();
+    g_carried[thing] = actor;
+}
+
+// Caller holds g_mutex. A message of ours that is not forwarded: logged if it names a copied actor or its thing.
+void log_unrelayed_locked(bool from_client, uint16_t op, const uint8_t* p, size_t n, uint64_t what = 0) {
+    if (g_sent.empty() || g_unrelayed.full()) return;
+    uint32_t actor = 0, thing = 0;
+    auto hit = person_log::find_key({p, n}, g_sent);
+    if (hit) {
+        actor = hit->key;
+    } else {
+        hit = person_log::find_key({p, n}, g_carried);
+        if (!hit) return;
+        thing = hit->key, actor = g_carried[thing];
+        if (!g_sent.count(actor)) return;  // its actor is no longer copied
+    }
+    const bool person = g_people_sent.count(actor) != 0;
+    if (op == kOpDoFrameEventReq) what = person_log::frame_event_of({p, n});
+    if (!g_unrelayed.take(op, from_client, person, what)) return;
+    // A DoFrameEventReq's frame event (the action, and which event of it) is far behind the key.
+    const size_t from = op == kOpDoFrameEventReq && n > kFrameEventHead ? kFrameEventHead - 0x20 : 0;
+    log::info("Enemy relay: not forwarded: {} {} {} ({} B) about {} 0x{:08X}{} at +{}, from +{}: {}",
+              from_client ? "C>S" : "S>C", sniffer_message_name(op), op, n, person ? "person" : "enemy", actor,
+              thing ? std::format(" (its thing 0x{:08X})", thing) : std::string(), hit->at, from,
+              hex_of(Bytes(p, p + std::min(n, from + 64)), from, 64));
 }
 
 // `epoch`: the partner it was decided for (0 = the current one); another one
@@ -676,6 +772,16 @@ bool send_enemy(uint32_t key, const char* why, uint32_t epoch = 0, bool townsper
         load = l->second;
         spawn = enemy_twin::spawn_of(load);
         if (!spawn && townsperson) spawn = people::spawn_of(load);  // faction 0
+        std::vector<uint32_t> docked;  // the copy goes without these (sanitize_load)
+        Bytes scratch = load;
+        enemy_load::strip_docked(scratch, &docked);
+        for (const uint32_t thing : docked) {
+            note_carried_locked(thing, key);
+            if (g_unrelayed.take(person_log::kOpDockedAtSend, false, townsperson)) {
+                log::info("Enemy relay: not forwarded: thing 0x{:08X} is docked on 0x{:08X}; the copy goes "
+                          "without it", thing, key);
+            }
+        }
         auto a = g_actions.find(key);
         if (a != g_actions.end()) {
             for (const Bytes& b : a->second) action.insert(action.end(), b.begin(), b.end());
@@ -718,7 +824,7 @@ bool send_enemy(uint32_t key, const char* why, uint32_t epoch = 0, bool townsper
         for (size_t at = 0; at + kStartActionReqSize <= action.size(); at += kStartActionReqSize) {
             Bytes one(action.begin() + at, action.begin() + at + kStartActionReqSize);
             if (on_mount_locked(one.data())) continue;
-            calm_pose_locked(one, key);
+            calm_pose_locked(one, key, townsperson, true);
             if (!map_message_locked(kOpStartActionReq, one, copy)) continue;
             if (placed) enemy_copy::show(one, kActionMoveData, here, here + 3);
             kept.insert(kept.end(), one.begin(), one.end());
@@ -884,12 +990,6 @@ void learn_faction_locked(uint32_t key) {
 bool fighting_locked(uint32_t key, uint64_t now) {
     auto e = g_engaged.find(key);
     return e != g_engaged.end() && now - e->second < kEngagedMs;
-}
-
-std::string hex_of(const Bytes& v, size_t from, size_t n) {
-    std::string s;
-    for (size_t i = from; i < v.size() && i < from + n; ++i) s += std::format("{:02X}", v[i]);
-    return s;
 }
 
 // Every 30 s while the zone is on: why the persons loaded near us are not zone
@@ -1374,6 +1474,24 @@ void log_after_death(std::map<uint32_t, Died>& died, uint32_t key, const char* w
     if (!--d->second.actions || since >= 5000) died.erase(d);
 }
 
+// Caller holds g_mutex. A buff on a copied enemy of ours: true if it is a knock, the only kind relayed. The lines say
+// which buffs follow a hit: every knock (up to 200), and each other one once.
+bool note_enemy_buff_locked(const uint8_t* p, size_t n, uint32_t key, uint32_t copy) {
+    static std::set<uint32_t> s_others;
+    static uint32_t s_knocks = 0;
+    const bool knock = hit_batch::is_knock_buff(p, n);
+    const uint32_t id = u32_at(p + hit_batch::kBuffId), source = u32_at(p + hit_batch::kBuffSource);
+    if (knock ? s_knocks++ < 200 : s_others.size() < 40 && s_others.insert(id).second) {
+        log::info("Enemy relay: buff {} on our 0x{:08X} (copy 0x{:08X}) from {}: {}{}", id, key, copy,
+                  source == capture_own_player_key() ? std::string("us")
+                  : source == kPuppetPlayer          ? std::string("the other player")
+                                                     : std::format("0x{:08X}", source),
+                  knock ? "a knock, sent" : "not a knock, not sent",
+                  knock && s_knocks <= 5 ? ", " + hex_of(Bytes(p, p + n), 0, n) : std::string());
+    }
+    return knock;
+}
+
 }  // namespace
 
 uint32_t enemy_variant(uint32_t key) {
@@ -1386,6 +1504,26 @@ uint32_t enemy_copy_of(uint32_t key) {
     std::lock_guard lock(g_mutex);
     auto c = g_sent.find(key);
     return c != g_sent.end() ? c->second : 0;
+}
+
+void enemy_note_equip(uint32_t key, const std::vector<std::pair<uint32_t, uint16_t>>& items) {
+    std::lock_guard lock(g_mutex);
+    if (g_sent.empty()) return;
+    std::string list;
+    for (const auto& [item, slot] : items) list += std::format(" 0x{:X}@{}", item, slot);
+    if (!g_sent.count(key)) {  // a few, to see that the writer runs for others and under which keys
+        static int others = 0;
+        if (others++ < 10) {
+            log::info("Enemy relay: our game equipped actor 0x{:08X}, which has no copy:{}", key, list);
+        }
+        return;
+    }
+    const bool person = g_people_sent.count(key) != 0;
+    const std::string said = std::format("{:08X}{}", key, list);
+    const uint64_t what = person_log::what_of({reinterpret_cast<const uint8_t*>(said.data()), said.size()});
+    if (!g_unrelayed.take(person_log::kOpOtherEquipItemAck, false, person, what)) return;
+    log::info("Enemy relay: not forwarded: our game equipped {} 0x{:08X} (item@slot):{}",
+              person ? "person" : "enemy", key, list);
 }
 
 uint32_t enemy_original_of(uint32_t copy) {
@@ -1454,7 +1592,7 @@ void enemy_observe_s2c(const uint8_t* packet, size_t size) {
     const uint8_t* p = packet + 5;
     const size_t n = size - 5;
     if ((op == kOpVaryHPAck || op == kOpNotifyHandleDeadAck || op == kOpAttackTargetAck ||
-         op == kOpApplyActionRestrictionAck) &&
+         op == kOpApplyActionRestrictionAck || (op == fx::kOpApplyBuff && n == hit_batch::kBuffSize)) &&
         n >= 4) {
         const uint32_t key = u32_at(p);
         std::lock_guard lock(g_mutex);
@@ -1471,6 +1609,7 @@ void enemy_observe_s2c(const uint8_t* packet, size_t size) {
         if (op == kOpNotifyHandleDeadAck && g_loads.count(key)) g_corpses.insert(key);
         auto sent = g_sent.find(key);
         if (sent == g_sent.end()) return;
+        if (op == fx::kOpApplyBuff && !note_enemy_buff_locked(p, n, key, sent->second)) return;
         Bytes msg(2);
         std::memcpy(msg.data(), &op, 2);
         Bytes body(p, p + n);
@@ -1488,6 +1627,10 @@ void enemy_observe_s2c(const uint8_t* packet, size_t size) {
         }
         return;
     }
+    if (op != kOpActorLoadDataAck && op != kOpRemoveActorAck) {
+        std::lock_guard lock(g_mutex);
+        log_unrelayed_locked(false, op, p, n);
+    }
     if (op == kOpActorLoadDataAck && n >= 7) {
         std::lock_guard lock(g_mutex);
         if (g_known.size() > 20000) g_known.clear();
@@ -1497,6 +1640,13 @@ void enemy_observe_s2c(const uint8_t* packet, size_t size) {
             if (rl < 5 || at + 2 + rl > n) break;
             const uint32_t k = u32_at(p + at + 3);
             if (!is_network_key(k)) g_known[k] = p[at + 2];
+            // A thing that names a copied actor: a bag or tool it just put down or took up.
+            if (p[at + 2] == 7 && !is_network_key(k)) {
+                if (const auto hit = person_log::find_key({p + at + 2, rl}, g_sent, rl)) {
+                    note_carried_locked(k, hit->key);
+                    log_unrelayed_locked(false, op, p + at + 2, rl, k);
+                }
+            }
             at += 2 + static_cast<size_t>(rl);
         }
     }
@@ -1522,6 +1672,14 @@ void enemy_observe_s2c(const uint8_t* packet, size_t size) {
         std::lock_guard lock(g_mutex);
         for (size_t i = 6; i + 4 <= n; i += 4) {
             const uint32_t key = u32_at(p + i);
+            if (const auto thing = g_carried.find(key); thing != g_carried.end()) {
+                const uint32_t actor = thing->second;
+                if (g_sent.count(actor) && g_unrelayed.take(op, false, g_people_sent.count(actor) != 0, key)) {
+                    log::info("Enemy relay: not forwarded: thing 0x{:08X} of 0x{:08X} removed (reason {})", key, actor,
+                              p[5]);
+                }
+                g_carried.erase(thing);
+            }
             if (const auto l = g_loads.find(key); l != g_loads.end()) {
                 const auto tail = parse_tail(l->second);
                 if (tail && !tail->children.empty() && is_zone_enemy_locked(key, {true, g_learnt_factions})) {
@@ -1541,15 +1699,26 @@ void enemy_observe_s2c(const uint8_t* packet, size_t size) {
             g_known.erase(key);
             g_refused.erase(key);
             g_corpses.erase(key);
+            if (const auto sent = g_sent.find(key); sent != g_sent.end()) {
+                if (static int lines = 0; lines++ < 300) {
+                    log::info("Enemy relay: enemy 0x{:08X} left our world (reason {}); its copy 0x{:08X} removed", key,
+                              p[5], sent->second);
+                }
+            }
             remove_locked(key);
         }
     }
 }
 
 void enemy_observe_c2s(const uint8_t* packet, size_t size) {
-    if (size < 5 + 8) return;
+    if (size < 5 + 4) return;
     uint16_t op;
     std::memcpy(&op, packet, 2);
+    if (op != kOpStartActionReq && op != kOpRotateActorReq) {
+        std::lock_guard lock(g_mutex);
+        log_unrelayed_locked(true, op, packet + 5, size - 5);
+    }
+    if (size < 5 + 8) return;
     if (op == kOpChangeBattleStateReq && size == 5 + 5) {
         const uint32_t actor = u32_at(packet + 5);
         std::lock_guard lock(g_mutex);
@@ -1603,7 +1772,7 @@ void enemy_observe_c2s(const uint8_t* packet, size_t size) {
         ev.insert(ev.end(), packet + 5, packet + size);
         Bytes body(ev.begin() + 2, ev.end());
         translate(body, key, sent->second);
-        if (action) calm_pose_locked(body, key);
+        if (action) calm_pose_locked(body, key, g_people_sent.count(key) != 0, false);
         if (map_message_locked(op, body, sent->second)) {
             std::copy(body.begin(), body.end(), ev.begin() + 2);
             if (g_out_events.size() < 512) g_out_events.push_back({proto::EventKind::EnemyAct, std::move(ev)});
@@ -1618,6 +1787,7 @@ void enemy_observe_c2s(const uint8_t* packet, size_t size) {
 
 void enemy_set_auto(bool on) { g_auto = on; }
 void enemy_set_linked(bool on) { g_linked = on; }
+void enemy_set_relay_knocks(bool on) { g_relay_knocks = on; }
 
 namespace {
 bool zone_capable() { return g_relay_running.load() && g_auto.load(); }
@@ -1838,7 +2008,7 @@ RateLimit g_load_rate{3.0, 2.0};
 bool log_turn(uint64_t& n) { return n++ < 20 || n % 100 == 0; }
 uint64_t g_ride_dropped_logged = 0;
 uint64_t g_first_action_logged = 0, g_refused_logged = 0, g_odd_control_logged = 0, g_bad_pos_logged = 0, g_removed_logged = 0,
-         g_died_logged = 0;
+         g_died_logged = 0, g_bad_hit_logged = 0;
 
 std::deque<WaitingCopy> g_waiting;
 std::map<uint32_t, uint64_t> g_removed_at;  // copy key -> when its copy here was removed
@@ -2007,6 +2177,7 @@ void scrub_message(uint16_t op, Bytes& v, uint32_t copy, uint32_t own) {
             scrub_key_shaped(v, 0xBC, copy, own), scrub_key_shaped(v, 0xCE, copy, own);
             break;
         case kOpApplyActionRestrictionAck: scrub_field(v, off::kAarSource, copy, own); break;
+        case fx::kOpApplyBuff: scrub_field(v, hit_batch::kBuffSource, copy, own); break;
         default: break;
     }
 }
@@ -2140,6 +2311,19 @@ void copy_failed(uint32_t copy) {
     copy_failed(here->second);
 }
 
+// [coop] copy_poses: puts back the schedule that the sender cut from a person's load, under our own game's number for
+// its stage (`own`; 0: we have loaded nobody of it). Returns the sender's number, 0: load unchanged.
+// shortcut: somebody our game never loaded keeps standing (the "clips:" lines say how many).
+uint32_t give_schedule(Bytes& load, uint64_t identity, uint32_t& own) {
+    own = 0;
+    if (!g_copy_poses || load.size() < 0x1C || load[2] != 3 ||
+        enemy_load::is_excluded_variant(u32_at(load.data() + 0x18))) {
+        return 0;
+    }
+    own = suppress_own_stage(identity);
+    return own ? enemy_load::restore_schedule(load, identity, own) : 0;
+}
+
 // 0.5.96: riders put back to wait for an action on foot (appended to g_waiting after load_waiting's loop).
 std::vector<WaitingCopy> g_ride_requeue;
 uint32_t g_ride_waits = 0;
@@ -2158,6 +2342,7 @@ void load_copy(WaitingCopy& w) {
                     log::info("Enemy relay: copy 0x{:08X} rides (no mount copy here): it waits and loads with its "
                               "next action on foot", w.copy);
                 }
+                w.hid_ours_ms = 0;  // ours comes back while it waits (load_waiting)
                 g_ride_requeue.push_back(std::move(w));
                 return;
             }
@@ -2177,6 +2362,19 @@ void load_copy(WaitingCopy& w) {
         suppress_ours_back(w.copy, w.load());  // it counted as failed the first time
         if (!w.dead.empty()) suppress_copy_died(w.copy, w.load());
         return;
+    }
+    // With its schedule back the game ties it to the schedule's slot, if that is free, and hands it the clips (exe
+    // 4090: 0x552620 writes the slot's actor only if it is 0, else gives nothing; 0xB98DE0 frees it as one leaves).
+    uint32_t own_stage = 0;
+    const uint32_t their_stage = give_schedule(load, w.identity, own_stage);
+    w.scheduled = their_stage != 0;
+    w.schedule_note.clear();
+    if (w.scheduled) {
+        w.schedule_note = std::format(", schedule given back (our stage 0x{:08X}, theirs 0x{:08X}, ours {})", own_stage,
+                                      their_stage, suppress_own_loaded(w.identity) ? "still in the game" : "out");
+    } else if (g_copy_poses && enemy_load::identity_kind(w.identity) == enemy_load::OriginKind::Schedule) {
+        w.schedule_note = own_stage ? ", schedule not given back (its load has no place for it)"
+                                    : ", schedule not given back (we have loaded nobody of it, or it is no plain person)";
     }
     Bytes actions = action, sent_load = load;
     if (!puppet_spawn_enemy(w.copy, std::move(load), std::move(action), w.pos)) return copy_failed(w);
@@ -2214,7 +2412,10 @@ const char* must_wait(const WaitingCopy& w) {
 }
 constexpr uint64_t kLookAgainMs = 1000;
 constexpr uint64_t kIdleWaitMs = 8000;  // the host sends a copy's actions as they happen; an enemy at rest has few
+constexpr uint64_t kOursOutMs = 1000;    // ours is told to go: its removal is in the game a moment later
+constexpr uint64_t kOursGoesMs = 4000;   // and this long for the sweep to take it at all
 uint64_t g_wait_logged = 0;
+constexpr uint64_t kLongWaitMs = 10000;
 
 // Loads the copies whose turn came: we are in the world, the key's previous
 // copy went 10 s ago or more (its removal may still be on its way, as the
@@ -2269,6 +2470,17 @@ std::optional<proto::Vec3> spawn_now(const Bytes& spawn) {
 // first relayed StartAction (enemy_on_event).
 void load_waiting() {
     if (g_waiting.empty()) return;
+    const uint64_t now = now_ms();
+    // The other waiting lines share one cap that a camp fills (31 Dec: four never loaded, and no line says why).
+    // Enemies only, here and on their removal: a town's people would fill these caps too.
+    for (WaitingCopy& w : g_waiting) {
+        if (now - w.came_ms < kLongWaitMs || w.told == w.held_by || suppress_is_person_copy(w.copy)) continue;
+        w.told = w.held_by;
+        if (static int lines = 0; lines++ < 300) {
+            log::info("Enemy relay: copy 0x{:08X} \"{}\" still waits after {} s, for {}", w.copy,
+                      enemy_load::name(w.load()), (now - w.came_ms) / 1000, w.held_by);
+        }
+    }
     const auto all_wait = [](const char* why) {
         for (WaitingCopy& w : g_waiting) w.held_by = why;
     };
@@ -2280,7 +2492,6 @@ void load_waiting() {
     if (std::fabs(me->x) < 50.0f && std::fabs(me->z) < 50.0f && std::fabs(me->y - 1000.0f) < 50.0f) {
         return all_wait("our loading");
     }
-    const uint64_t now = now_ms();
     std::stable_sort(g_waiting.begin(), g_waiting.end(), [&](const WaitingCopy& a, const WaitingCopy& b) {
         // Townsfolk after every enemy.
         return std::pair(suppress_is_person_copy(a.copy), load_turn(a.after_us, a.pos, *me)) <
@@ -2288,6 +2499,12 @@ void load_waiting() {
     });
     for (auto it = g_waiting.begin(); it != g_waiting.end();) {
         if (it->pos && enemy_load::flat_distance(*it->pos, *me) > kMaxLoadDistance) {
+            // None should, with both of us together: who is wrong, the copy's place or ours (31 Dec: ours, riding).
+            if (static int told = 0; std::strcmp(it->held_by, "the distance") != 0 && told++ < 20) {
+                log::info("Enemy relay: copy 0x{:08X} waits for the distance: it is at ({:.0f}, {:.0f}), we are at "
+                          "({:.0f}, {:.0f}), {} waiting", it->copy, it->pos->x, it->pos->z, me->x, me->z,
+                          g_waiting.size());
+            }
             it->held_by = "the distance";
             ++it;
             continue;
@@ -2333,7 +2550,27 @@ void load_waiting() {
             ++it;
             continue;
         }
-        if (!g_load_rate.take(now)) break;
+        // The slot gives its clips only while it is free, and our own of the same holds it: ours goes first (the sweep,
+        // on this thread), then the copy loads. Still there after kOursGoesMs (in our hands, talking), it loads without.
+        if (!it->hid_ours_ms) {
+            if (!g_load_rate.take(now)) {
+                it->held_by = "its turn";
+                ++it;
+                continue;
+            }
+            Bytes probe(it->load().begin(), it->load().end());
+            uint32_t own_stage = 0;
+            if (it->dead.empty() && give_schedule(probe, it->identity, own_stage) && suppress_own_loaded(it->identity)) {
+                it->hid_ours_ms = now;
+                suppress_copy_shown(it->copy, it->load());
+            }
+        }
+        if (it->hid_ours_ms && (now - it->hid_ours_ms < kOursOutMs ||
+                                (now - it->hid_ours_ms < kOursGoesMs && suppress_own_loaded(it->identity)))) {
+            it->held_by = "ours to go";
+            ++it;
+            continue;
+        }
         WaitingCopy w = std::move(*it);
         it = g_waiting.erase(it);
         if (now - w.came_ms > 2000 && log_turn(g_wait_logged)) {
@@ -2389,7 +2626,37 @@ void inject_hit(uint16_t op, const Bytes& m, uint64_t delay_ms) {
               "angle {:.2f}, turn {} yaw {:.2f}, flags 0x{:02X}, +0x41 {:.2f}, +0xB3 yaw {:.2f}, attack 0x{:08X}{}",
               copy, attacker, ours ? " (us)" : "", push.x, push.z, from.x - at.x, from.z - at.z, angle,
               m[hit_batch::kAtaYawSet], yaw, m[hit_batch::kAtaFlags], knock, hit_batch::yaw_of(rot2),
-              u32_at(m.data() + 0x24), order);
+              u32_at(m.data() + hit_batch::kAtaHash), order);
+}
+
+// The game would read through a missing one and crash.
+bool has_restriction_slot(uint32_t key) {
+    const auto actor = game::find_actor(key);
+    const auto comps = actor ? game::read_ptr(*actor + off::kActor_ComponentTable) : std::nullopt;
+    const auto control = comps ? game::read_ptr(*comps + off::kComponents_CharacterControl) : std::nullopt;
+    return control && game::read_ptr(*control + off::kControl_RestrictionSlot);
+}
+
+// Their knock buff on a copy here, its keys already ours ([coop] relay_knocks). The restriction alone ends where it
+// starts (pieza4-tambaleo.md §1.2): the buff gives it its time.
+void inject_knock(Bytes& m, int64_t ts_shift_ms, uint64_t delay_ms) {
+    if (!g_relay_knocks) return;
+    static RateLimit rate{20.0, 10.0};
+    static uint32_t given = 0, left_out = 0;
+    const uint32_t copy = u32_at(m.data()), id = u32_at(m.data() + hit_batch::kBuffId);
+    if (!hit_batch::clean_knock_buff(m, copy) || !has_restriction_slot(copy) || !rate.take(GetTickCount64())) {
+        if (left_out++ < 10 || left_out % 100 == 0) {
+            log::info("Enemy relay: knock buff {} for copy 0x{:08X} left out ({} so far): {}", id, copy, left_out,
+                      hex_of(m, 0, m.size()));
+        }
+        return;
+    }
+    if (const uint64_t clock = capture_game_clock_ms()) fx::shift_buff_clocks(m, ts_shift_ms, clock + delay_ms);
+    puppet_inject_s2c(fx::kOpApplyBuff, m, delay_ms);  // behind its restriction, as the game sends them
+    if (given++ < 80 || given % 50 == 0) {
+        log::info("Enemy relay: knock buff {} from 0x{:08X} given to copy 0x{:08X} ({} so far)", id,
+                  u32_at(m.data() + hit_batch::kBuffSource), copy, given);
+    }
 }
 
 }  // namespace
@@ -2401,6 +2668,46 @@ std::vector<uint32_t> enemy_copies_here() {
     std::vector<uint32_t> keys;
     for (const auto& [copy, w] : g_copies) keys.push_back(copy);
     return keys;
+}
+
+std::vector<std::string> enemy_mark_lines() {
+    std::map<uint32_t, uint32_t> sent;  // our NPC -> the copy they were told of
+    std::set<uint32_t> sent_people;
+    {
+        std::lock_guard lock(g_mutex);
+        sent = g_sent;
+        sent_people = g_people_sent;
+    }
+    const auto item = [](const char* what, uint32_t copy, bool person, const std::optional<proto::Vec3>& p) {
+        return std::format("{} {:04X}{} {}", what, copy & 0xFFFF, person ? " person" : "",
+                           p ? std::format("({:.0f}, {:.0f}, {:.0f})", p->x, p->y, p->z) : std::string("(no place)"));
+    };
+    // By copy number, so that the other log's "sent" list runs in the order of this one's "here", and back.
+    std::multimap<uint32_t, std::string> theirs, ours;
+    size_t people = 0;
+    for (const auto& [copy, w] : g_copies) {
+        const bool person = suppress_is_person_copy(copy);
+        people += person;
+        theirs.emplace(copy, item("here", copy, person, game::actor_world_position(copy)));
+    }
+    for (const WaitingCopy& w : g_waiting) {
+        theirs.emplace(w.copy, item("waits", w.copy, suppress_is_person_copy(w.copy), w.pos) + " for " + w.held_by);
+    }
+    for (const auto& [key, copy] : sent) {
+        ours.emplace(copy, item("sent", copy, sent_people.count(key) != 0, game::actor_world_position(key)));
+    }
+
+    std::vector<std::string> out{std::format(
+        "copies: of theirs here {} ({} of them people), waiting to load {} | of ours sent to them {} ({} people)",
+        g_copies.size(), people, g_waiting.size(), sent.size(), sent_people.size())};
+    for (const auto* list : {&theirs, &ours}) {
+        size_t i = 0;
+        for (const auto& [copy, text] : *list) {
+            if (i++ % 4 == 0) out.push_back("copies: " + text);
+            else out.back() += " | " + text;
+        }
+    }
+    return out;
 }
 
 void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms) {
@@ -2434,6 +2741,11 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
         std::memcpy(&op, ev.payload.data(), 2);
         Bytes req(ev.payload.begin() + 2, ev.payload.end());
         if (!valid_size(op, req.size())) return;
+        // A hit cut short, or with an accessor we do not know: the game would read past its end.
+        if (op == kOpAttackTargetAck && !hit_batch::is_attack_target(req.data(), req.size())) {
+            if (log_turn(g_bad_hit_logged)) log::warn("Enemy relay: a hit of {} B not laid out as ours; dropped", req.size());
+            return;
+        }
         if (op == kOpStartActionReq && !g_copies.count(u32_at(req.data()))) {
             for (WaitingCopy& w : g_waiting) {
                 if (w.copy == u32_at(req.data()) && aims_at_us(req.data())) w.after_us = true;
@@ -2467,6 +2779,8 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
         scrub_message(op, req, u32_at(req.data()), capture_own_player_key());
         if (op == kOpAttackTargetAck || op == kOpApplyActionRestrictionAck) {
             inject_hit(op, req, delay_ms);  // hit reaction, in step with its actions
+        } else if (op == fx::kOpApplyBuff) {
+            inject_knock(req, ts_shift_ms, delay_ms);
         } else {
             if (op == kOpStartActionReq) log_after_death(g_copy_death, u32_at(req.data()), "copy", req);
             puppet_enemy_action(op, req, ts_shift_ms, delay_ms);
@@ -2506,7 +2820,10 @@ void remove_copy_now(uint32_t copy, bool by_host = true) {
     std::erase(g_remove_queue, copy);
     note_removed(copy);
     puppet_remove_actor(copy);
-    if (log_turn(g_removed_logged)) log::info("Enemy relay: enemy copy 0x{:08X} removed", copy);
+    // More than the others: with 20, no removal after the first camp was written (31 Dec).
+    if (g_removed_logged++ < 500 || g_removed_logged % 100 == 0) {
+        log::info("Enemy relay: enemy copy 0x{:08X} removed{}", copy, by_host ? "" : " by us");
+    }
 }
 
 // Queues a copy of ours to remove (see kPacedRemoveMs); it stops being watched now.
@@ -2533,6 +2850,8 @@ void remove_paced_tick() {
         remove_copy_now(copy, false);  // our own removal: the host's copy lives on
         if (again.back) {
             again.back = false;
+            again.hid_ours_ms = 0;
+            again.came_ms = now, again.told = nullptr;  // a new wait
             g_waiting.push_back(std::move(again));
         }
     }
@@ -2569,6 +2888,7 @@ void enemy_on_spawn(const std::vector<uint8_t>& bytes) {
     }
     const uint32_t copy = u32_at(bytes.data());
     const uint32_t n = u32_at(bytes.data() + 4);
+    const auto told = g_told_identity.extract(copy);  // the EnemyTwin sent just before this, used up here
     if (g_kept_corpses.count(copy)) remove_copy_now(copy);  // its key is used again: the corpse goes
     // Only the net ids a sender hands out (H7), a load of a real size and at
     // most kKeptActions actions behind it.
@@ -2596,6 +2916,7 @@ void enemy_on_spawn(const std::vector<uint8_t>& bytes) {
     g_waiting.push_back({copy, bytes, {}, {}, 0, spawn_now(bytes),
                          actions && aims_at_us(bytes.data() + 8 + n + (actions - 1) * kStartActionReqSize)});
     g_waiting.back().came_ms = now_ms();
+    if (told) g_waiting.back().identity = told.mapped();
     load_waiting();
 }
 
@@ -2753,8 +3074,15 @@ void enemy_tick() {
         if (const auto clips = game::actor_clip_count(copy);
             clips && here != g_copies.end() && spawn_actions(here->second.spawn)) {
             const Bytes& spawn = here->second.spawn;  // its newest action closes it
-            log::info("Enemy relay: clips: the host's copy 0x{:08X} holds {}, loaded with action 0x{:08X}", copy, *clips,
-                      u32_at(spawn.data() + spawn.size() - kStartActionReqSize + 8));
+            log::info("Enemy relay: clips: the host's copy 0x{:08X} holds {}, loaded with action 0x{:08X}{}", copy,
+                      *clips, u32_at(spawn.data() + spawn.size() - kStartActionReqSize + 8), here->second.schedule_note);
+            // shortcut: looked at once; a slot that ties later (its stage still loading) is missed until a reload.
+            // A copy loaded again without them says so too: the host then stops sending it what it cannot play.
+            if (g_copy_poses && enemy_load::identity_kind(here->second.identity) == enemy_load::OriginKind::Schedule) {
+                std::lock_guard lock(g_mutex);
+                g_outgoing.emplace_back(proto::RelKind::CopyPose,
+                                        enemy_twin::encode_pose({copy, here->second.scheduled && *clips > 0}));
+            }
         }
         const proto::Vec3 put = here != g_copies.end() && here->second.pos ? *here->second.pos : place->second;
         const auto verdict = copy_place::judge(*at, put, kBadJumpM);
@@ -2884,7 +3212,60 @@ void enemy_on_twin(const std::vector<uint8_t>& bytes) {
         if (log_turn(g_refused_logged)) log::warn("Enemy relay: malformed twin message ({} bytes) ignored", bytes.size());
         return;
     }
+    g_told_identity[m->copy] = m->identity;  // a valid copy key: bounded
     suppress_copy_told(m->copy, m->identity, m->townsperson);
+}
+
+void enemy_set_copy_poses(bool on) { g_copy_poses = on; }
+
+void enemy_on_pose(const std::vector<uint8_t>& bytes) {
+    const auto m = enemy_twin::decode_pose(bytes);
+    if (!m || !is_valid_enemy_copy_key(m->copy)) {
+        if (log_turn(g_refused_logged)) log::warn("Enemy relay: malformed pose message ({} bytes) ignored", bytes.size());
+        return;
+    }
+    std::lock_guard lock(g_mutex);
+    const auto sent = std::find_if(g_sent.begin(), g_sent.end(), [&](const auto& s) { return s.second == m->copy; });
+    if (sent == g_sent.end()) return;
+    const bool changed = m->holds ? g_posing.insert(m->copy).second : g_posing.erase(m->copy) > 0;
+    if (!changed) return;
+    // What it is doing now, not only from its next change on: its newest upper-body action, if a sit or work one.
+    const uint32_t key = sent->first;
+    uint32_t pose = 0;
+    if (const auto a = g_actions.find(key); a != g_actions.end()) {
+        for (auto req = a->second.rbegin(); req != a->second.rend(); ++req) {
+            if (req->size() != kStartActionReqSize || !u32_at(req->data() + 8)) continue;  // lower body only
+            const uint32_t upper = u32_at(req->data() + 8);
+            const auto learnt = g_pose_of.find(key);  // a learnt pose is calmed like a schedule-only one
+            const bool pose_action = is_schedule_only(upper) || (learnt != g_pose_of.end() && learnt->second == upper);
+            if (!pose_action || on_mount_locked(req->data())) break;
+            Bytes one = *req;
+            translate(one, key, m->copy);
+            const uint32_t before = m->holds ? kActionWaitDefault : upper;  // what the copy does until now
+            const uint32_t after = m->holds ? upper : kActionWaitDefault;
+            std::memcpy(one.data() + 4, &before, 4);
+            std::memcpy(one.data() + 8, &after, 4);
+            if (!map_message_locked(kOpStartActionReq, one, m->copy)) break;
+            proto::Vec3 at;
+            proto::Quat turn;
+            if (game::actor_world_transform(key, at, turn) && !move_parent::near_origin(&at.x)) {
+                const float here[7] = {at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w};
+                enemy_copy::show(one, kActionMoveData, here, here + 3);
+            }
+            Bytes ev(2);
+            std::memcpy(ev.data(), &kOpStartActionReq, 2);
+            ev.insert(ev.end(), one.begin(), one.end());
+            if (g_out_events.size() < 512) g_out_events.push_back({proto::EventKind::EnemyAct, std::move(ev)});
+            pose = after;
+            break;
+        }
+    }
+    static uint64_t logged = 0;
+    if (log_turn(logged)) {
+        log::info("Enemy relay: clips: copy 0x{:08X} of 0x{:08X} {} at the other player's (sent now: 0x{:08X})",
+                  m->copy, key,
+                  m->holds ? "holds them, so its sit and work actions go as they are" : "holds none any more", pose);
+    }
 }
 
 void enemy_on_people(const std::vector<uint8_t>& bytes) {
@@ -2908,6 +3289,7 @@ void enemy_reset_partner() {
         g_people_told.clear();
         g_outgoing.clear();
         g_out_events.clear();
+        g_posing.clear();
         g_partner_zone = {};  // a new guest asks again
         g_dry_zone_logged.clear();
         ++g_partner_epoch;  // what a tick decided before this is not sent
@@ -2935,6 +3317,7 @@ void enemy_reset_partner() {
     g_dead_copies.clear();  // g_bad_enemies stays: same world, same enemies
     g_copy_death.clear();
     g_waiting.clear();
+    g_told_identity.clear();
     g_report_due.clear();
     g_report_tries.clear();
     g_remove_queue.clear();
@@ -2960,6 +3343,9 @@ void enemy_drop_copies_here() {
         }
         remove_copy_now(copy);
     }
+    for (const WaitingCopy& w : g_waiting) {
+        if (w.hid_ours_ms) suppress_copy_gone(w.copy, true);  // it never comes: ours is back
+    }
     g_waiting.clear();
     if (n) {
         log::info("Enemy relay: the {} copies of the other player's enemies here removed (zone off){}", n - kept,
@@ -2973,6 +3359,10 @@ void enemy_on_remove(const std::vector<uint8_t>& bytes) {
         const uint32_t copy = u32_at(bytes.data() + i);
         std::erase_if(g_waiting, [&](const WaitingCopy& w) {
             if (w.copy != copy) return false;
+            if (static int lines = 0; !suppress_is_person_copy(copy) && lines++ < 300) {
+                log::info("Enemy relay: copy 0x{:08X} removed by the other side before it loaded: it waited {} s, "
+                          "for {}", copy, (now_ms() - w.came_ms) / 1000, w.held_by);
+            }
             if (!w.dead.empty()) suppress_copy_died(copy, w.load());  // before gone(), which would forget it
             return true;
         });

@@ -12,6 +12,7 @@
 #include "build_id.h"
 #include "common/client_session.h"
 #include "common/clock.h"
+#include "common/log_mark.h"
 #include "common/relay_transport.h"
 #include "common/room_code.h"
 #include "common/traffic_stats.h"
@@ -22,10 +23,12 @@
 #include "mod/crash_log.h"
 #include "mod/freeze_watch.h"
 #include "mod/last_exit.h"
+#include "mod/game/actor_lookup.h"
 #include "mod/game/game_errors.h"
 #include "mod/game/offsets.h"
 #include "mod/game/player_reader.h"
 #include "mod/game/safe_memory.h"
+#include "mod/input/pad.h"
 #include "mod/log.h"
 #include "mod/net/menu_pause.h"
 #include "mod/net/voice_chat.h"
@@ -45,6 +48,7 @@
 #include "mod/net/puppet_minimap.h"
 #include "mod/net/remote_puppet.h"
 #include "mod/net/steam_transport.h"
+#include "mod/net/subtitle_share.h"
 #include "mod/net/time_sync.h"
 #include "mod/net/weather_sync.h"
 #include "mod/net/troc_sniffer.h"
@@ -536,10 +540,10 @@ void run_network(const Config& cfg, LocalSource& local) {
     const uint32_t state_interval = 1000 / cfg.send_rate_hz;
     uint32_t last_state = 0;
     uint32_t last_report = now_ms();
-    // Ctrl+F12 writes a numbered mark in the log: both players press it at the
-    // same moment ("now!") so their logs can be lined up afterwards.
-    bool mark_was_down = false;
-    int marks = 0;
+    // Ctrl+F12, or View held on a pad: a numbered mark in both players' logs, so they
+    // can be lined up and compared afterwards (log_mark.h).
+    log_mark::Press mark_press;
+    int marks = 0;  // without co-op: only our own log
     std::vector<uint8_t> buf(proto::kMaxPacketSize);
 
     while (!stop_requested()) {
@@ -735,6 +739,7 @@ void run_network(const Config& cfg, LocalSource& local) {
             hud.hide_remote_marker = net::puppet_marks_hidden();
             if (coop) {
                 if (hud.local && hud.local->stamina_max > 0) coop->note_own_stamina(hud.local->stamina / hud.local->stamina_max);
+                if (hud.local) net::hits_note_own_hp(hud.local->key, hud.local->health, hud.local->health_max);
                 hud.remote_stamina = coop->partner_stamina();
                 if (voice) hud.remote_talking = voice->partner_talking();
             }
@@ -754,9 +759,16 @@ void run_network(const Config& cfg, LocalSource& local) {
             render::hud_update(std::move(hud));
         }
 
-        const bool mark_down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_F12) & 0x8000);
-        if (mark_down && !mark_was_down) log::warn("=== MARK {} (Ctrl+F12) ===", ++marks);
-        mark_was_down = mark_down;
+        const bool mark_keys = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_F12) & 0x8000);
+        if (mark_press.step(mark_keys, input::mark_held(), now_ms())) {
+            if (coop) {
+                coop->make_mark(now_ms());
+            } else {
+                log::warn("=== MARK {} (co-op is off: this log only) ===", ++marks);
+                render::hud_notice(render::NoticeSlot::Chat, std::format("Mark {} written here only", marks), false, 4000,
+                                   true);
+            }
+        }
         if (now - last_report >= 5000) {
             last_report = now;
             const auto& st = session.stats();
@@ -847,6 +859,7 @@ struct LateInit {
     bool coop_horse;
     bool coop_horse_wanted;
     bool coop_show_pet;
+    bool coop_copy_poses;
     bool coop_equip;
     bool coop_damage;
     bool combat_tests;
@@ -1310,6 +1323,10 @@ DWORD WINAPI late_init(LPVOID param) {
         }
         if (!guarded) net::puppet_set_pet_enabled(false);  // the pet copy needs both, as the enemy copies do
         net::enemy_set_receive_enabled(guarded);
+        net::enemy_set_copy_poses(init->coop_copy_poses);
+        if (init->coop_copy_poses) {
+            log::info("Co-op: copies keep their schedule to sit and work ([coop] copy_poses=1, never tried in the game)");
+        }
         // Sending OUR enemies (Ctrl+F6 / Ctrl+F7): the host only.
         if (init->enemy_relay && guarded) {
             CloseHandle(CreateThread(
@@ -1418,9 +1435,11 @@ DWORD WINAPI worker(LPVOID) {
                   cfg.dev_clone_hotkeys, cfg.dev_combat_tests, cfg.dev_minimap_cycle, cfg.dev_aggro_test,
                   cfg.dev_enemy_relay, cfg.dev_piece4_test, cfg.sniffer_enabled, cfg.sniffer_record,
                   cfg.overlay_enabled);
-        log::info("Config: playout delay {}-{} ms ({}), save backup {}, share quests and bosses {}, debug no timeout {}", cfg.coop_delay_floor_ms,
+        log::info("Config: playout delay {}-{} ms ({}), save backup {}, share quests and bosses {} (story bosses {}), "
+                  "debug no timeout {}", cfg.coop_delay_floor_ms,
                   cfg.coop_delay_ms, cfg.coop_delay_floor_ms < cfg.coop_delay_ms ? "adaptive" : "fixed",
-                  cfg.coop_save_backup, cfg.coop_share_story, cfg.net_debug_no_timeout);
+                  cfg.coop_save_backup, cfg.coop_share_story, cfg.coop_share_bosses, cfg.net_debug_no_timeout);
+        log::info("Config: relay knocks {}", cfg.coop_relay_knocks);
         log::info("Config: time sync {}", cfg.coop_time_sync == 1   ? "send ours"
                                           : cfg.coop_time_sync == 2 ? "take the other player's"
                                                                     : "off");
@@ -1433,9 +1452,14 @@ DWORD WINAPI worker(LPVOID) {
         if (in_game && cfg.coop_enabled) {
             net::enemy_set_auto(cfg.coop_enemy_auto && !cfg.coop_suppress_lab);
             net::guest_hits_set_finish_arrow(cfg.coop_finish_arrow);
+            net::enemy_set_relay_knocks(cfg.coop_relay_knocks);
+            net::guest_hits_set_finish_swing(cfg.coop_finish_swing);
             net::guest_hits_set_hp_scale(cfg.coop_enemy_hp_scale);
             net::boss_set_hp_scale(cfg.coop_enemy_hp_scale);
+            net::boss_set_story_bosses(cfg.coop_share_bosses);
             net::menu_pause_install(cfg.coop_no_menu_pause);  // also what sees a player stuck on the ground
+            if (cfg.coop_share_subtitles) net::subtitles_install();
+            else log::info("Subtitles: off ([coop] share_subtitles=0)");
             net::puppet_set_rope_lookup(cfg.dev_rope_piece_lookup);
             net::loot_set_enabled(cfg.coop_guest_loot && !cfg.net_role_host);
             net::puppet_minimap_set_enemy_offset(cfg.coop_enemy_minimap_icon);
@@ -1485,7 +1509,8 @@ DWORD WINAPI worker(LPVOID) {
                                                       in_game && cfg.dev_clone_hotkeys,
                                                       cfg.dev_mirror_delay_ms, cfg.dev_mirror_offset_m,
                                                       in_game && cfg.coop_enabled, cfg.coop_offset_m,
-                                                      cfg.coop_horse, cfg.coop_horse_wanted, cfg.coop_show_pet, cfg.coop_equip, cfg.coop_damage,
+                                                      cfg.coop_horse, cfg.coop_horse_wanted, cfg.coop_show_pet, cfg.coop_copy_poses,
+                                                      cfg.coop_equip, cfg.coop_damage,
                                                       in_game && cfg.dev_combat_tests, cfg.sniffer_record,
                                                       dir, cfg.coop_minimap_icon, cfg.dev_minimap_cycle,
                                                       in_game && cfg.dev_aggro_test,

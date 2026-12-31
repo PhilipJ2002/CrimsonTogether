@@ -140,8 +140,12 @@ enum class RelKind : uint8_t {
     People = 19,
     // PetInfo: the sender's pet, after its Spawn ([coop] show_pet). Older builds drop it.
     Pet = 20,
+    // enemy_twin.h Pose, guest -> host: a copy got its schedule's clips ([coop] copy_poses). Older builds drop it.
+    CopyPose = 21,
+    // subtitle.h: a line the sender's game wrote under a conversation ([coop] share_subtitles). Older builds drop it.
+    Subtitle = 22,  // 21 is CopyPose (work branch calm064)
 };
-inline constexpr uint8_t kMaxRelKind = 20;  // newer kinds are acknowledged and dropped
+inline constexpr uint8_t kMaxRelKind = 22;  // newer kinds are acknowledged and dropped
 
 // In a sender's enemy messages, the receiver itself (the sender's copy of
 // the receiver, 0xA010F001 there; the receiver's own player key is not

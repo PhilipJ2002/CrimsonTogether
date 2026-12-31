@@ -259,6 +259,7 @@ uint64_t g_last_move_ts = 0;        // its game timestamp (off::kMoveTs)
 float g_last_sent_pos[3] = {NAN, NAN, NAN};
 uint64_t g_last_synth_ms = 0;
 uint64_t g_synthesized = 0;
+std::atomic<bool> g_own_mounted{false};
 constexpr uint64_t kSynthAfterSilenceMs = 150;  // real MoveActorReqs come every ~25 ms
 constexpr uint64_t kSynthIntervalMs = 50;
 constexpr float kSynthMinMove = 0.05f;          // metres
@@ -301,6 +302,10 @@ SRWLOCK g_equip_lock = SRWLOCK_INIT;
 // threads and must not allocate.
 EquipCopy g_equip_pending[16];
 uint32_t g_equip_pending_n = 0;
+// Calls about other actors, for the host's log (enemy_note_equip); apart, so NPCs never push out our own changes.
+// shortcut: 64 calls between two drains, more are lost; raise it if a session's log misses one.
+EquipCopy g_equip_other[64];  // under g_equip_lock
+uint32_t g_equip_other_n = 0;
 std::mutex g_slots_mutex;  // g_equip_state/generation (writer thread + spawn requests)
 EquipState g_equip_state;  // changes since the templates
 uint32_t g_equip_generation = 0;  // template generation the state belongs to
@@ -326,13 +331,17 @@ void on_equip_writer(safetyhook::Context& ctx) {
     const uint32_t own = g_equip_key.load(std::memory_order_relaxed);
     if (!own) return;
     EquipCopy c{};
-    if (!copy_equip_args(ctx.rcx, ctx.r8, ctx.r9, c) || c.key != own) return;
+    if (!copy_equip_args(ctx.rcx, ctx.r8, ctx.r9, c)) return;
     // Never stall the server thread; the writer holds this lock only to copy.
     for (int spin = 0; !TryAcquireSRWLockExclusive(&g_equip_lock); ++spin) {
         if (spin > 1000) return;
         YieldProcessor();
     }
-    if (g_equip_pending_n < 16) g_equip_pending[g_equip_pending_n++] = c;
+    if (c.key != own) {
+        if (g_equip_other_n < std::size(g_equip_other)) g_equip_other[g_equip_other_n++] = c;
+    } else if (g_equip_pending_n < 16) {
+        g_equip_pending[g_equip_pending_n++] = c;
+    }
     ReleaseSRWLockExclusive(&g_equip_lock);
 }
 
@@ -415,7 +424,11 @@ void drain_equip() {
     std::vector<DockCopy> docks;
     pending.reserve(16);
     docks.reserve(16);
+    static EquipCopy others[std::size(g_equip_other)];  // this thread only; nothing is allocated under the lock
     AcquireSRWLockExclusive(&g_equip_lock);
+    const uint32_t n_others = g_equip_other_n;
+    std::copy_n(g_equip_other, n_others, others);
+    g_equip_other_n = 0;
     pending.assign(g_equip_pending, g_equip_pending + g_equip_pending_n);
     docks.assign(g_dock_pending, g_dock_pending + g_dock_pending_n);
     g_equip_pending_n = g_dock_pending_n = 0;
@@ -435,11 +448,13 @@ void drain_equip() {
         }
         emit(proto::EventKind::Docking, std::move(b));
     }
-    for (const auto& c : pending) {
+    const auto items_of = [](const EquipCopy& c) {
         std::vector<std::pair<uint32_t, uint16_t>> items;
         for (uint32_t i = 0; i < c.count; ++i) items.emplace_back(c.items[i].item, c.items[i].slot);
-        note_equip(c.serial, items);
-    }
+        return items;
+    };
+    for (const auto& c : pending) note_equip(c.serial, items_of(c));
+    for (uint32_t i = 0; i < n_others; ++i) enemy_note_equip(others[i].key, items_of(others[i]));
 }
 
 void emit(proto::EventKind kind, Bytes payload) {
@@ -674,6 +689,76 @@ void capture_horse_synth(uint64_t now) {
     emit(proto::EventKind::Move, std::move(req));
 }
 
+// ---- traces: log only, writer thread
+constexpr uint16_t kOpChangePlayerbleCharacterReq = 2508, kOpChangePlayerbleCharacterAck = 3040;  // 4090
+
+// shortcut: silent past 100 lines (trace_own_mount too); a missing line then proves nothing.
+void trace_characters(const std::string& line) {
+    static int lines = 0;
+    if (lines >= 100) return;
+    if (lines++ == 0) {
+        log::info("Trace characters: what does switching to another character send, and what would the other game "
+                  "have to load?");
+    }
+    log::info("Trace characters: {}", line);
+}
+
+// " [type .. key .. owner .. index ..]" for each record of a load.
+std::string record_heads(const Bytes& load) {
+    std::string heads;
+    if (const auto chain = load_records::record_chain(load)) {
+        for (const auto& h : *chain) {
+            heads += std::format(" [type {} key 0x{:08X} owner 0x{:08X} index {}]", h.type, h.key, h.owner, h.index);
+        }
+    }
+    return heads.empty() ? std::string(" unreadable") : heads;
+}
+
+// The switch itself, and the removal of a character of ours.
+void trace_switch(const char* way, uint16_t op, const uint8_t* packet, size_t size) {
+    if (size < 5 + 4) return;
+    if (op == kOpChangePlayerbleCharacterReq || op == kOpChangePlayerbleCharacterAck) {
+        std::string hex;
+        for (size_t i = 5; i < size && i < 5 + 16; ++i) hex += std::format("{:02X}", packet[i]);
+        trace_characters(std::format("{} {} ({} B) {}", way, op, size - 5, hex));
+    } else if (op == off::kOpRemoveActorAck && size >= 5 + 10) {  // u8 | u32 | u8 reason | keys
+        std::lock_guard lock(g_mutex);
+        for (size_t at = 5 + 6; at + 4 <= size; at += 4) {
+            uint32_t key = 0;
+            std::memcpy(&key, packet + at, 4);
+            if (key && (key == g_player_key || key == g_controlled_key.load() ||
+                        std::find(g_old_player_keys.begin(), g_old_player_keys.end(), key) != g_old_player_keys.end())) {
+                trace_characters(std::format("our player 0x{:08X} is removed (reason {})", key, packet[5 + 5]));
+            }
+        }
+    }
+}
+
+// Trace riding: the state we are in ourselves each time our Moves start or stop hanging on our horse.
+void trace_own_mount() {
+    static bool was = false;
+    static int lines = 0;
+    const bool on = on_own_mount();
+    if (on == was) return;
+    was = on;
+    if (lines >= 100) return;
+    if (lines++ == 0) {
+        log::info("Trace riding: is shooting from the saddle read as getting off? Ours: state and height as our Moves "
+                  "start or stop hanging on our horse.");
+    }
+    const auto y = [](size_t at) {
+        float v = NAN;
+        if (g_last_move.size() >= at + 8) std::memcpy(&v, g_last_move.data() + at + 4, 4);
+        return v;
+    };
+    const auto me = g_reader.read();
+    const auto method = game::actor_move_method(g_own_key);
+    log::info("Trace riding: our Moves {} our horse: movement method {}, height in the Move {:.2f} (+0x4C {:.2f}), "
+              "in memory {:.2f}",
+              on ? "hang on" : "left", method ? static_cast<int>(*method) : -1, y(move_parent::kWorldPos),
+              y(move_parent::kLocalPos), me ? me->position.y : NAN);
+}
+
 }  // namespace
 
 void capture_observe_s2c(const uint8_t* packet, size_t size) {
@@ -691,6 +776,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     uint16_t op = 0;
     if (size >= 5) std::memcpy(&op, packet, 2);
     log_own_life("S>C", op, packet, size);
+    trace_switch("S>C", op, packet, size);
     if (op == kOpChangedEquipByQuickSlotAck && size == 5 + 6) {
         // u32 key | u16 weapon set: our player switched weapons from the quick
         // slots (no OtherEquipItemAck; capture 20261006-190309): our attacks change.
@@ -951,25 +1037,21 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
                 // What the other player's game would make of it, said here even with show_pet off: the only
                 // look at a pet load we get.
                 if (g_player_key && g_pet_loads_told++ < 3) {
-                    std::string heads;
-                    if (const auto chain = load_records::record_chain(payload)) {
-                        for (const auto& h : *chain) {
-                            heads += std::format(" [type {} key 0x{:08X} owner 0x{:08X} index {}]", h.type, h.key,
-                                                 h.owner, h.index);
-                        }
-                    }
                     Bytes copy = payload;
                     for (uint32_t old : g_old_player_keys) load_records::replace_u32(copy, old, g_player_key);
                     const float anywhere[3] = {1, 1, 1};
                     const std::string why =
                         load_records::make_pet_copy(copy, key, g_player_key, actor, anywhere);
                     log::info("Capture: our pet's load, {} bytes, records{}; as a copy: {}", payload.size(),
-                              heads.empty() ? std::string(" unreadable") : heads, why.empty() ? "usable" : why);
+                              record_heads(payload), why.empty() ? "usable" : why);
                 }
                 g_pet = std::move(payload);
             }
             return;
         }
+        trace_characters(std::format("a player load: character key 0x{:X}, records{}; we control 0x{:08X}",
+                                     load_records::character_key(payload), record_heads(payload),
+                                     g_controlled_key.load()));
         // The first load of a session is a default character parked at
         // (0, 1000, 0) (apariencia-estado-coop.md §3): not the player's look.
         const auto tf = load_transform::find(payload);
@@ -1048,6 +1130,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
         g_generation.fetch_add(1);
         log::info("Capture: body template (body 0x{:08X}, {} bytes) [generation {}]", key,
                   g_body.size(), g_generation.load());
+        trace_characters(std::format("a body template followed for player 0x{:08X}", g_player_key));
     }
 }
 
@@ -1074,6 +1157,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     uint16_t op = 0;
     std::memcpy(&op, packet, 2);
     log_own_life("C>S", op, packet, size);
+    trace_switch("C>S", op, packet, size);
     if (op == kOpReviveLoadingStartReq || op == kOpGameLoadingStartReqOwn) ++g_own_self_revives;
     if (size < 5 + 4) return;
     proto::EventKind kind;
@@ -1141,6 +1225,14 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
         }
         return;
     }
+    if (kind == proto::EventKind::Move && g_own_key && key && key == g_controlled_key.load() && key != g_own_key) {
+        static uint32_t told = 0;
+        if (told != key) {
+            told = key;
+            trace_characters(std::format("Moves come for 0x{:08X}, which we control, but we send those of 0x{:08X}: "
+                                         "the mod follows the old one", key, g_own_key));
+        }
+    }
     // Otherwise only the local player's own messages (NPC AI uses the same opcodes).
     if (!g_own_key || key != g_own_key) return;
 
@@ -1205,6 +1297,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     }
     if (kind == proto::EventKind::Move) {
         g_last_move = payload;
+        g_own_mounted = move_parent::has_parent(payload, 0);
         g_last_move_ms = steady_ms();
         g_last_move_ts = ts;
         std::memcpy(g_last_sent_pos, payload.data() + move_parent::world_at(payload), sizeof g_last_sent_pos);
@@ -1229,6 +1322,13 @@ void capture_tick() {
         if (ck && ck != g_controlled_key.exchange(ck)) {
             std::lock_guard lock(g_mutex);
             log::info("Capture: we control actor 0x{:08X} (character load gave player 0x{:08X})", ck, g_player_key);
+            const bool earlier =
+                std::find(g_old_player_keys.begin(), g_old_player_keys.end(), ck) != g_old_player_keys.end();
+            trace_characters(std::format("we now control 0x{:08X}: {}; we send the Moves of 0x{:08X}", ck,
+                                         ck == g_player_key ? "the load we send is its own"
+                                         : earlier          ? "an earlier load of ours was its own"
+                                                            : "no load of ours was seen for it",
+                                         own_key_locked()));
         }
         const uint64_t since = g_in_world_since_ms.load();
         constexpr uint64_t kFallbackAfterMs = 8000;
@@ -1253,6 +1353,7 @@ void capture_tick() {
         g_own_key = own_key_locked();
     }
     if (!g_own_key) return;
+    trace_own_mount();
     drain_equip();
     capture_wallup(now);
     capture_synth(now);
@@ -1429,6 +1530,7 @@ uint32_t capture_own_user_key() {
 
 // Also asked on the game's threads (loot_twin.h): never g_mutex, which is held over game reads and log lines.
 uint32_t capture_own_player_key() { return g_equip_key.load(); }
+bool capture_own_mounted() { return g_own_mounted.load(); }
 
 std::vector<uint8_t> capture_own_walking_move() {
     std::lock_guard lock(g_mutex);

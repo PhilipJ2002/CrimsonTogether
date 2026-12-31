@@ -49,9 +49,10 @@ void hud_draw(float width, float height);
 // supported yet (co-op off). Shown in
 // colour at the top of the panel, and for the first kNoticeBannerMs as a banner at the top
 // of the screen even while the panel is hidden with F8. Any thread; "" clears the slot.
-// Item, Chat: gone from the panel together with their banner.
-enum class NoticeSlot { GameBuild = 0, Character = 1, Duplicate = 2, Chat = 3, Story = 4, Boss = 5, Item = 6 };
-inline constexpr int kNoticeSlots = 7;
+// Item, Chat: gone from the panel together with their banner. Subtitle: a banner only.
+enum class NoticeSlot { GameBuild = 0, Character = 1, Duplicate = 2, Chat = 3, Story = 4, Boss = 5, Item = 6,
+                        Subtitle = 7 };
+inline constexpr int kNoticeSlots = 8;
 inline constexpr unsigned kNoticeBannerMs = 120000;
 // banner_ms: how long the banner shows (Chat: a few seconds); a repeat of the same text restarts it
 // only when force_banner is set (quick chat: the same message twice in a row is shown again).

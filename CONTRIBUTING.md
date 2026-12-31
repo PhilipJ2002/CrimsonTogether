@@ -21,6 +21,8 @@ These notes are what you need to know to work on it safely.
 
 - Build and run the unit tests: `.\scripts\build.ps1` (finds the VS Build Tools by itself; CMake
   does not need to be on the PATH).
+- The unit tests under AddressSanitizer (network input is fed junk, `tests/junk_tests.inc`): configure a build
+  folder of its own with `-DCDMP_ASAN=ON`, and run ctest with the MSVC `bin\Hostx64\x64` folder on the PATH.
 - Install into the game: `.\scripts\deploy.ps1`; uninstall with `-Remove`. It fails if the game
   is running.
 - Two-PC test package: `.\scripts\package_coop.ps1`. The zip of a release:

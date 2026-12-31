@@ -1,4 +1,4 @@
-; Crimson Together 0.6.3 - cooperativo (version de prueba) - ANFITRION
+; Crimson Together 0.6.4 - cooperativo (version de prueba) - ANFITRION
 [general]
 ; Tu nombre (lo ve el otro jugador)
 player_name=Jugador
@@ -52,6 +52,11 @@ save_backup=1
 ; 1 = compartir misiones y peleas contra jefes. Solo funciona si lo activais LOS DOS, y solo cuando ya se han
 ; copiado las dos carpetas de partidas (como arriba): el progreso del otro entra tambien en tu partida.
 share_story=0
+; JEFES DE MISION (NUEVO, SIN PROBAR en el juego, APAGADO). Solo cuenta con share_story. Con 1, si los dos peleais
+; contra el mismo jefe de la misma escena, lo que uno le quita se le quita tambien al del otro, y al caer uno se
+; termina el otro. Puede saltarse una fase en la que el jefe es inmune y atascar la mision: guarda antes.
+; 0 = cada uno el suyo.
+share_bosses=0
 ; Desplazamiento lateral del otro jugador en metros (0 = posicion exacta)
 offset_m=0
 ; El otro jugador se cambia el equipo como en su partida
@@ -90,6 +95,11 @@ time_sync=1
 ; el anfitrion copia todos sus enemigos de la zona (no solo los que luchan), y la gente cercana si el
 ; invitado activa "Host's villagers" (sin probar). En el anfitrion esta clave no cambia nada; necesita enemy_auto=1 y [dev] enemy_relay=1
 suppress=dry
+; 1 = los subtitulos de las conversaciones del otro se ven tambien en tu pantalla, y los tuyos en la suya
+; (0 = ni se envian ni se ven). Con el launcher, ponlo en CrimsonTogether.user.ini: el launcher reescribe este archivo.
+; 1 = the subtitles of each other's conversations are shown on screen too (0 = neither sent nor shown).
+; With the launcher, put it in CrimsonTogether.user.ini: the launcher rewrites this file.
+share_subtitles=1
 
 [voice]
 ; Chat de voz: tu amigo te oye solo mientras mantienes pulsada la tecla. 0 = apagado.

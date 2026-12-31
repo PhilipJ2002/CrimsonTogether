@@ -172,6 +172,8 @@ std::optional<std::vector<uint8_t>> fx_observe_s2c(const uint8_t* packet, size_t
         return std::nullopt;
     }
     if (!is_shot_op(op)) return std::nullopt;
+    // Not sent and not logged as an unknown shot: these took many of the few lines below.
+    if (op == fx::kOpCreateProjectile && fx::is_collision(body)) return std::nullopt;
     static fx::PerSecond rate(kShotsPerS);  // this thread only
     auto b = fx::clean_shot(op, body, own, kPuppetPlayer);
     const bool send = b && rate.take(GetTickCount64());

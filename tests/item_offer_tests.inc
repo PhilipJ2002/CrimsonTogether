@@ -118,6 +118,11 @@ void records() {
     const auto items = items_in(two, 12);
     CHECK(items.size() == 2 && items[1].no == 12 && items[1].key == 200 && items[1].enchant == 6 && items[0].count == 4);
     CHECK(items_in(Span(two).first(two.size() - 1), 12).empty() && items_in({}, 12).empty());
+
+    Bytes worn = b;  // Trace gifts: only what differs, run by run
+    CHECK(differences(b, worn).empty());
+    worn[0xC] = 0x0A, worn[0x140] = 1, worn[0x141] = 0xAB, worn[392] = 5;
+    CHECK(differences(b, worn) == " +00C=0A +140=01AB +188=05");
 }
 
 // The thrower's side of the game's own messages.
@@ -144,6 +149,7 @@ void throwing() {
             }
             const auto t = w.take(1010);
             CHECK(t && !t->problem && t->key == 100 && t->count == 3 && t->object == 0xD3 && !w.take(1011));
+            CHECK(t && fate(*t) == std::string("it lies on the ground"));
         };
         run({0, 1, 2});
         run({2, 1, 0});
@@ -158,7 +164,8 @@ void throwing() {
     };
     throw_it(kPopDestroyed, 51, 1000);  // gone at once
     auto t = w.take(1001);
-    CHECK(t && !t->problem && t->key == 200 && t->enchant == 4 && !t->object);
+    CHECK(t && !t->problem && t->key == 200 && t->enchant == 4 && !t->object && t->no == 51);
+    CHECK(t && fate(*t) == std::string("destroyed by the throw"));
     throw_it(kPopDestroyed, 99, 2000);  // never seen before
     t = w.take(2001);
     CHECK(t && t->problem && !t->key);
@@ -169,6 +176,7 @@ void throwing() {
     CHECK(!w.take(4000 + ThrowWatch::kAnswerMs));
     t = w.take(4001 + ThrowWatch::kAnswerMs);
     CHECK(t && t->problem && !t->object);
+    CHECK(t && fate(*t) == std::string("it was not seen on the ground"));  // not "destroyed"
     throw_it(kPopDestroyed, 50, 9000);  // long before the link: forgotten
     CHECK(!w.take(9001 + 2 * ThrowWatch::kAnswerMs) && !w.take(9002));
     w.on_request(discard(2, 7, 1), 20000);  // refused

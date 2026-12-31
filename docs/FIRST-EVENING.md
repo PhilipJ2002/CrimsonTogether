@@ -40,7 +40,7 @@ Take something cheap that stacks, no equipment. Stand next to each other, not on
 
 ## What to write down
 
-Both press **Ctrl+F12** (a mark in the log) and note **the time, host or guest, what you did, what you saw**. Like this: "21:40, guest, second quest step, my log did not change". Most important first:
+One of you makes a mark (the controller's View button held for a second, Share or Create on a PlayStation pad, or Ctrl+F12; it goes into both logs). Note **its number, host or guest, what you did, what you saw**. Like this: "mark 3, guest, second quest step, my log did not change". Most important first:
 
 1. **Quests and saves:** a step is missing or comes twice, a quest plays by itself, a save does not load.
 2. **Crashes and freezes.**

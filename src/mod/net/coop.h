@@ -18,6 +18,7 @@
 
 #include "common/client_session.h"
 #include "common/clock_mapper.h"
+#include "common/log_mark.h"
 #include "common/peer_loading.h"
 #include "common/playout_delay.h"
 #include "common/protocol.h"
@@ -48,6 +49,9 @@ public:
                 uint32_t now_ms);
 
     std::string describe() const;
+
+    // A numbered mark with the time of day in both players' logs, each with what its own game sees (log_mark.h).
+    void make_mark(uint32_t now_ms);
 
     // With a real other player (Steam), each side only accepts what the other
     // role sends: the host never takes enemy copies or hits on itself from its
@@ -166,6 +170,7 @@ private:
     // Quick chat and pings (quick_chat.h, 0.5.69).
     void update_quick_chat(bool connected, uint32_t now_ms);
     void on_chat(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    void on_subtitle(const std::vector<uint8_t>& bytes, uint32_t now_ms);
     bool quick_chat_ = true;
     uint32_t chat_keys_down_ = 0;   // bit per hotkey, for edges
     uint32_t chat_sent_ms_ = 0;     // last send (no flood: 1 per 750 ms)
@@ -239,6 +244,19 @@ private:
 
     ClockMapper clock_;
     uint64_t events_in_ = 0, events_waiting_clock_ = 0;
+
+    // Log marks (log_mark.h). The hits are only kept for the mark's lines.
+    struct Hit {
+        uint32_t ms = 0;  // 0 = none yet
+        uint32_t copy = 0, attack = 0;
+        bool on_enemy = false;  // a player's blow on an enemy (GuestHit), else an enemy's on a player
+    };
+    static void note_hit(Hit& h, const proto::GameEvent& ev, uint32_t now_ms);
+    void on_mark(const log_mark::Msg& m, uint32_t now_ms);
+    void log_mark_state(uint32_t number, uint32_t now_ms);
+    uint32_t marks_ = 0;             // the highest number either side used
+    std::deque<uint32_t> marks_in_;  // when theirs came lately
+    Hit hit_out_, hit_in_;
 };
 
 }  // namespace cdmp::net

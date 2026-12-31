@@ -289,6 +289,33 @@ const char* origin_text(enemy_load::OriginKind k) {
     return "?";
 }
 
+// The first 40 kinds of people that neither of us is sent (name, faction, origin, reason): which rule keeps them out.
+std::set<std::string> g_never_shared;
+void note_never_shared(std::span<const uint8_t> load) {
+    const char* why = people::why_not(load);
+    if (!why) return;
+    const auto head = enemy_load::read_head(load);
+    const std::string kind = std::format("\"{}\" faction {} origin {}: {}", enemy_load::name(load), head->faction,
+                                         origin_text(enemy_load::origin(load).kind), why);
+    Lock lock;
+    if (g_never_shared.size() < 40 && g_never_shared.insert(kind).second) queue_log("People: never shared: " + kind);
+}
+
+// The first 30 of ours that the host does not have and that left before they were hidden. Its origin (with the
+// enemies' table class of a schedule or sequence: 1 = an ambient spawn) says which of them may go sooner.
+void note_went_by(uint32_t key, uint64_t alone_ms, bool complete) {
+    static uint32_t told = 0;
+    Lock lock;
+    const auto n = g_natives.find(key);
+    if (n == g_natives.end() || told >= 30) return;
+    ++told;
+    const auto o = enemy_load::origin(n->second.load);
+    queue_log(std::format("Suppress: 0x{:08X} \"{}\", only in your world, went by before it was hidden: {} s within "
+                          "{:.0f} m of the host, origin {} class {}, list {}",
+                          key, enemy_load::name(n->second.load), alone_ms / 1000, people::kNearM, origin_text(o.kind),
+                          enemy_load::origin_class(o.id), complete ? "complete" : "not complete"));
+}
+
 // ---- game network thread
 void on_server_removal(const uint8_t* packet, uint16_t size) {
     const size_t whole = size - 5u;
@@ -735,7 +762,10 @@ void sweep(uint64_t now) {
         if (!twin && !left && (!g_zone.on() || !info.zone || info.back)) continue;
         const auto pos = game::actor_world_position(leader);
         if (!pos || (!twin && distance_to_center(*pos) > (left ? people::kNearM : radius))) {
-            if (left) g_alone.erase(leader);
+            if (const auto a = g_alone.find(leader); left && pos && a != g_alone.end()) {
+                note_went_by(leader, now - a->second, complete);
+                g_alone.erase(a);
+            }
             continue;
         }
         if (left) {
@@ -1213,6 +1243,7 @@ void suppress_observe_s2c(const uint8_t* packet, size_t size) {
                        tail ? tail->children : std::vector<uint32_t>{}};
             nat.passer_by = !nat.zone && !parent && nat.children.empty();
             nat.person = person_of(load);
+            if (g_set.people && !nat.person) note_never_shared(load);
             if (nat.passer_by && !nat.spawn && !nat.person) return;  // a civilian, an animal: never hidden
             nat.load.assign(p, p + n);
             Lock lock;
@@ -1696,6 +1727,34 @@ std::optional<HiddenTwin> suppress_twin_of(uint32_t copy) {
     ReleaseSRWLockShared(&g_lock);
     return twin;
 }
+
+namespace {
+// Held or Native: it is one of this spawn.
+template <class Ours>
+bool of_spawn(const Ours& n, uint64_t identity) {
+    return (n.person && n.person->identity == identity) || (n.spawn && n.spawn->identity == identity);
+}
+}  // namespace
+
+bool suppress_own_loaded(uint64_t identity) {
+    Lock lock;
+    return std::any_of(g_natives.begin(), g_natives.end(),
+                       [&](const auto& n) { return of_spawn(n.second, identity); });
+}
+
+uint32_t suppress_own_stage(uint64_t identity) {
+    Lock lock;
+    const auto find = [&](const auto& all) -> uint32_t {
+        for (const auto& [key, n] : all) {
+            if (!of_spawn(n, identity)) continue;
+            if (const uint32_t stage = enemy_load::stage_number(n.load)) return stage;
+        }
+        return 0;
+    };
+    const uint32_t stage = find(g_natives);
+    return stage ? stage : find(g_held);
+}
+size_t suppress_hidden_count() { return g_held_count.load(); }
 
 std::string suppress_hud_text() {
     if (g_mode.load() == SuppressMode::Off) return {};

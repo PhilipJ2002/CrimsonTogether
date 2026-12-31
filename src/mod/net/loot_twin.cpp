@@ -128,7 +128,7 @@ uint64_t g_blow_ms = 0;
 loot::Ways g_ways;
 bool g_credit_seen = false, g_exp_seen = false;
 std::atomic<uint64_t> g_credit_ms{0};
-int g_cheats_logged = 0;
+int g_cheats_logged = 0, g_shots_logged = 0;
 std::atomic<uint64_t> g_logged{0};
 std::vector<std::string> g_lines;  // under g_lock: written by loot_tick (no log I/O on the game's thread)
 
@@ -396,6 +396,10 @@ void watch(uint16_t op, const uint8_t* packet, size_t size) {
                 if (!j.shooting) continue;
                 // Our client never had this enemy, so it cannot see the hit: we report it as it would.
                 j.shooting = false;
+                if (g_shots_logged++ < 5) {
+                    say_locked(std::format("Rewards: our server made projectile {} for 0x{:08X}; its hit is reported",
+                                           *index, victim));
+                }
                 const float at[3] = {j.pos[0], j.pos[1] + 1.0f, j.pos[2]};
                 out.push_back(make_packet(kOpOnHitProjectileReq, loot::projectile_hit(*index, own, victim, at)));
                 out.push_back(make_packet(kOpDoFrameEventReq,

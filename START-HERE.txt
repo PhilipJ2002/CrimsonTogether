@@ -1,8 +1,8 @@
-CRIMSON TOGETHER 0.6.3 - test version
+CRIMSON TOGETHER 0.6.4 - test version
 Play Crimson Desert (Steam, version 1.0.0.4090) together with one friend.
 
 Unofficial, early test version without support. Not affiliated with or
-endorsed by Pearl Abyss. Version 0.6.3 has not been tried in the real game yet.
+endorsed by Pearl Abyss. Version 0.6.4 has not been tried in the real game yet.
 Do not use it with a save you cannot lose.
 
 
@@ -49,6 +49,8 @@ Do not use it with a save you cannot lose.
    appear twice or stall your quest, so save before a boss. If the guest
    sees two of them, the host can press Ctrl+F7 to stop sending enemies,
    and again after the fight.
+   Blows on the same boss counting for both is new, never tried and off:
+   it can skip a boss phase and stall a quest.
 
 STOP AT ONCE when a quest is stuck, jumps ahead or plays by itself, or when
 a save does not load. Close the game and do not play on in that save.
@@ -63,7 +65,11 @@ YOU DO NOT FIND EACH OTHER
    Do you both have the same version of Crimson Together?
 
 SOMETHING WENT WRONG
-   Write down the time and what happened. In the launcher: "This PC and help",
+   While it is still in front of you, make a mark: on the controller hold
+   the VIEW button for a second (SHARE on PS4, CREATE on PS5; keyboard:
+   Ctrl+F12). "Mark 1 written" shows, and both logs get it. One of you is
+   enough. The camera may step closer or farther: that is the game's button.
+   Write down the number and what happened. In the launcher: "This PC and help",
    "Make a diagnose zip". Send it to your friend, who makes one too.
 
 GET AN OLD SAVE BACK

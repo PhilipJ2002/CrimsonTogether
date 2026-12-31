@@ -49,6 +49,9 @@ int main() {
             CHECK(c.net_role_host == (std::string(role) == "anfitrion"), file);
             CHECK(c.voice_enabled && c.voice_ptt_key == VK_XBUTTON1, file);
             CHECK(!c.coop_suppress_people, file);  // off: never tried in the game
+            CHECK(!c.coop_relay_knocks, file);     // the same
+            CHECK(!c.coop_copy_poses, file);       // off: never tried in the game
+            CHECK(!c.coop_share_bosses, file);     // off: it can take a boss past a phase it is immune in
             std::string first;
             std::ifstream in(ini);
             std::getline(in, first);

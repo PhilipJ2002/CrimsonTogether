@@ -15,6 +15,7 @@
 namespace cdmp::game {
 
 struct PlayerSnapshot {
+    uint32_t key = 0;            // of the actor all this was read from (0 unreadable)
     proto::Vec3 position;        // world space (chunk origin applied); Y is up
     proto::Vec3 local_position;  // physics position, relative to the map chunk
     proto::Vec3 chunk_origin;    // world = local + chunk_origin

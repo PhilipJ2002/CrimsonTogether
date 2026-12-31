@@ -15,6 +15,8 @@ version receive nothing, except what you send them yourself.
   movement, position and area, health, buffs, death); your blows on enemies and the blows on you; short
   messages, marks, games and items you give; whether you want to share quests and whether your save was
   copied.
+- The subtitles your game shows, as text, so your friend can read a conversation you have. To switch it off:
+  `share_subtitles=0` under `[coop]` in `CrimsonTogether.user.ini` (without the launcher: in `CrimsonTogether.ini`).
 - When you host, also the time of day, the weather and the enemies near you, and, if your friend turned on
   "Host's villagers", the ordinary people near the two of you. With "Your friend's pet" on, also your pet. While you both share quests and
   boss fights, also your quest steps and boss fights.

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -34,6 +35,9 @@ void enemy_observe_c2s(const uint8_t* packet, size_t size);
 // enemies, 0 if unknown; and its copy key on the other side, 0 if none.
 uint32_t enemy_variant(uint32_t key);
 uint32_t enemy_copy_of(uint32_t key);
+// Our game's equip writer was given gear for another actor than our player (local_capture.cpp). Nothing forwards it:
+// logged, capped, if the other player has a copy of that actor. Sniffer writer thread.
+void enemy_note_equip(uint32_t key, const std::vector<std::pair<uint32_t, uint16_t>>& items);
 // The reverse: our enemy behind one of the copies we announced, 0 if none.
 uint32_t enemy_original_of(uint32_t copy);
 // One of our world's NPCs that is hostile and fighting right now: a type-3
@@ -62,6 +66,9 @@ void enemy_set_auto(bool on);
 // Co-op, every loop: a partner is connected and the game is ready. Copies are
 // only made then (nothing would take them).
 void enemy_set_linked(bool on);
+// [coop] relay_knocks: copies here also get the knock buffs of their originals (stagger, knock-down, pull). The other
+// side always sends them; this PC's game is the one that takes them, so this PC's switch decides.
+void enemy_set_relay_knocks(bool on);
 
 // ---- phase 5, host (fase5-suprimir-enemigos-invitado.md §5.6-5.7). Network thread.
 // The guest's EnemyZone request: while its zone is on (and not a dry run),
@@ -104,10 +111,17 @@ void enemy_on_spawn(const std::vector<uint8_t>& bytes);
 bool enemy_copy_loaded(uint32_t copy);
 // Any thread: the keys of those copies.
 std::vector<uint32_t> enemy_copies_here();
+// Network thread, for a log mark (log_mark.h): the copies of theirs here, those waiting and why, and ours they have
+// copies of, each by the number of its copy key: the two logs' lines compare number by number.
+std::vector<std::string> enemy_mark_lines();
 void enemy_on_remove(const std::vector<uint8_t>& bytes);
 // The spawn identity of the host's enemy behind a copy (RelKind::EnemyTwin): our own one of the
 // same is hidden while the copy is loaded here.
 void enemy_on_twin(const std::vector<uint8_t>& bytes);
+// Guest, [coop] copy_poses: a copy of a schedule's person gets its schedule back, and the host is told when it
+// holds the clips. Host: enemy_on_pose takes that answer (RelKind::CopyPose).
+void enemy_set_copy_poses(bool on);
+void enemy_on_pose(const std::vector<uint8_t>& bytes);
 void enemy_on_people(const std::vector<uint8_t>& bytes);  // RelKind::People
 // Network thread: the other side changed (new partner, restart, link lost):
 // our copies sent there are forgotten (to be sent again) and the copies of

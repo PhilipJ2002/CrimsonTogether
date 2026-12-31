@@ -50,6 +50,11 @@ inline bool near_origin(const float p[3]) {
     return std::fabs(p[0]) < kNearOrigin && std::fabs(p[2]) < kNearOrigin;
 }
 
+// An actor's own transform while it hangs on a parent (the saddle): a place relative to that, not one in the
+// world (host log 31-12 13:03:31: itself at (-0.1, 1.5, 0.5), riding at (-10292, 544, -4228)). The loading
+// park (0, 1000, 0) is not one.
+inline bool is_seat(const float p[3]) { return near_origin(p) && std::fabs(p[1]) < kNearOrigin; }
+
 inline bool has_parent(const std::vector<uint8_t>& v, size_t base) {
     if (base + kParent + 8 > v.size()) return false;
     for (size_t i = 0; i < 8; ++i) {

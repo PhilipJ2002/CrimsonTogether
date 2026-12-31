@@ -1,4 +1,4 @@
-; Crimson Together 0.6.3 - cooperativo / co-op - ANFITRION / HOST
+; Crimson Together 0.6.4 - cooperativo / co-op - ANFITRION / HOST
 ; Cada comentario va en espanol y despues en ingles. / Each comment is in Spanish, then in English.
 [general]
 ; Tu nombre (lo ve el otro jugador)
@@ -65,6 +65,15 @@ save_backup=1
 ; 1 = share quests and boss fights. Works only if you BOTH turn it on, and only once both save folders
 ; were copied (as above): the other player's progress goes into your save too.
 share_story=0
+; JEFES DE MISION (NUEVO, SIN PROBAR en el juego, APAGADO). Solo cuenta con share_story. Con 1, si los dos peleais
+; contra el mismo jefe de la misma escena, lo que uno le quita se le quita tambien al del otro, y al caer uno se
+; termina el otro. Puede saltarse una fase en la que el jefe es inmune y atascar la mision: guarda antes.
+; 0 = cada uno el suyo.
+; STORY BOSSES (NEW, NOT TRIED in the game, OFF). Counts only with share_story. With 1, when you both fight the same
+; boss of the same scene, what one takes off it comes off the other's too, and when one falls the other's is
+; finished. It can skip a phase in which the boss cannot be hurt and stall the quest: save first.
+; 0 = each their own. With the launcher, put share_bosses=1 under [coop] in CrimsonTogether.user.ini on both PCs to try it.
+share_bosses=0
 ; Desplazamiento lateral del otro jugador en metros (0 = posicion exacta)
 ; Sideways offset of the other player in metres (0 = exact position)
 offset_m=0
@@ -118,6 +127,11 @@ time_sync=1
 ; in the zone are copied (not only those fighting), and the people nearby if they turn on "Host's
 ; villagers" (not tried). It changes nothing here; it needs enemy_auto=1.
 suppress=dry
+; 1 = los subtitulos de las conversaciones del otro se ven tambien en tu pantalla, y los tuyos en la suya
+; (0 = ni se envian ni se ven). Con el launcher, ponlo en CrimsonTogether.user.ini: el launcher reescribe este archivo.
+; 1 = the subtitles of each other's conversations are shown on screen too (0 = neither sent nor shown).
+; With the launcher, put it in CrimsonTogether.user.ini: the launcher rewrites this file.
+share_subtitles=1
 
 [voice]
 ; Chat de voz: tu amigo te oye solo mientras mantienes pulsada la tecla. 0 = apagado.

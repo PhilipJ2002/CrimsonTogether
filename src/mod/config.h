@@ -82,10 +82,15 @@ struct Config {
     // Quests and boss fights count for both players (common/share_gate.h): only while both
     // turned it on and both saves were backed up. Off by default.
     bool coop_share_story = false;
+    // While quests are shared, a quest's or scene's boss that both games have is fought together (boss_share.h).
+    // 0: each player's own, and only this goes off. Off by default: never tried, and what comes off our boss for
+    // the other player skips the game's immunity check, so it could be taken past a phase it cannot be hurt in.
+    bool coop_share_bosses = false;
     float coop_offset_m = 0.0f;    // sideways offset of the remote character
     bool coop_horse = true;        // the other player's horse + mount/dismount fixes
     bool coop_horse_wanted = true;   // horse=1 in CrimsonTogether.ini
     bool coop_show_pet = false;      // a copy of the other player's pet; never tried in the game
+    bool coop_copy_poses = false;    // copies keep their schedule, to sit and work (guest); never tried in the game
     // Works since the copy got its own character number (live test 3).
     bool coop_equip = true;        // relay equipment changes
     bool coop_ride_follow = true;  // rider with no horse copy: no Moves, reloaded at their place every few s
@@ -102,6 +107,7 @@ struct Config {
     float voice_volume = 1.0f;      // [voice] volume 0..2
     bool coop_partner_revive = true;  // [coop] partner_revive: hold E, A or cross by a downed partner (0.5.70, on 0.5.71)
     bool coop_quick_chat = true;  // [coop] quick_chat: Ctrl+1..4 messages, Ctrl+5 ping (0.5.69)
+    bool coop_share_subtitles = true;  // [coop] share_subtitles: read what the other's game writes in a talk
     uint8_t coop_map_pin_shape = 4;    // 0-13 (the game's default pin: 4)
     uint8_t coop_map_pin_colour = 14;  // 0-14 (the game's default pin: 14)
     // The other player's icon on the minimap: offset in the game's icon
@@ -118,6 +124,8 @@ struct Config {
     // ...and stagger them (restriction + hit buff, pieza4-tambaleo.md):
     // experimental until a live test shows the stagger.
     bool coop_guest_hit_stagger = false;
+    // Copies of the other player's enemies also get their knock buffs (enemy_relay.h). Off: never tried in the game.
+    bool coop_relay_knocks = false;
     // Our player reacts (stagger, knock-down) to the other player's enemies'
     // blows on our copy over there: experimental until tested.
     bool coop_player_hit_react = false;
@@ -135,6 +143,7 @@ struct Config {
     // Host: the guest's lethal blows end with an arrow (normal death) instead of a collision.
     // Off: the arrow did not kill in any logged kill on 4090, so it only delayed the death.
     bool coop_finish_arrow = false;
+    bool coop_finish_swing = false;  // a trial (guest_hits.h)
     // Enemies we own that the other player is fighting take damage / k (coop_scaling.h); 1 = off.
     float coop_enemy_hp_scale = 1.5f;  // on by default since 0.5.71
     // The other player's tree hook names our own piece of that tree (calls a game function).

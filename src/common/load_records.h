@@ -49,6 +49,20 @@ inline std::optional<std::vector<RecordHead>> record_chain(const std::vector<uin
     return out;
 }
 
+// Which character a user's player load is of: the u32 at +0x16 of the second record; 0 if it has none. shortcut: the
+// offset is inferred from an NPC load's layout; the "Trace characters" lines show whether it differs by character.
+inline uint32_t character_key(const std::vector<uint8_t>& v) {
+    const auto chain = record_chain(v);
+    if (!chain || chain->size() < 2) return 0;
+    uint16_t first, second;
+    std::memcpy(&first, v.data(), 2);
+    std::memcpy(&second, v.data() + 2 + first, 2);
+    if (second < 0x16 + 4) return 0;
+    uint32_t key;
+    std::memcpy(&key, v.data() + 2 + first + 2 + 0x16, 4);
+    return key;
+}
+
 inline int replace_u32(std::vector<uint8_t>& v, uint32_t from, uint32_t to) {
     int n = 0;
     for (size_t i = 0; i + 4 <= v.size(); ++i) {

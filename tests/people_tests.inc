@@ -65,6 +65,13 @@ void test_people() {
         CHECK(!people::left_over_goes(19000, 21) && !people::left_over_goes(44999, 1e9f));
         CHECK(people::left_over_goes(45000, 1e9f));
     }
+    {   // Why a person is never sent, for the logs; nothing to say about one who is, or about an enemy.
+        const auto why = [](const LoadSpec& s) { return people::why_not(make_load(s)); };
+        LoadSpec member = villager, newer = villager, enemy = villager;
+        member.parent = 0xB0100009, newer.faction = 1000300, enemy.faction = 1000016;
+        CHECK(!why(villager) && !why(enemy) && why(newer));
+        CHECK(why(member) && std::string(why(member)) == "one of a group");
+    }
     const uint32_t c1 = 0xB01F0001, c2 = 0xB01F0002, k1 = 0xB0100001, k2 = 0xB0100002;
     {   // One that walked 90 m on in our world: the same person, while each world has one like it.
         people::Book b;

@@ -53,6 +53,26 @@ inline std::optional<Message> decode(std::span<const uint8_t> b) {
     return std::nullopt;
 }
 
+// RelKind::CopyPose, guest -> host: u32 copy key | u8 1 = that copy holds its schedule's clips here, so its sit and
+// work actions can go as they are.
+struct Pose {
+    uint32_t copy = 0;
+    bool holds = false;
+};
+inline std::vector<uint8_t> encode_pose(const Pose& p) {
+    std::vector<uint8_t> b(5);
+    std::memcpy(b.data(), &p.copy, 4);
+    b[4] = p.holds;
+    return b;
+}
+inline std::optional<Pose> decode_pose(std::span<const uint8_t> b) {
+    if (b.size() != 5 || b[4] > 1) return std::nullopt;
+    Pose p;
+    std::memcpy(&p.copy, b.data(), 4);
+    p.holds = b[4] == 1;
+    return p;
+}
+
 // What an enemy's load says to tell it from the others, in either world.
 struct Spawn {
     uint64_t identity = 0;
@@ -72,10 +92,11 @@ inline std::optional<Spawn> spawn_of(std::span<const uint8_t> load) {
 
 // An enemy of our own game, as one that a copy may stand in for. A boss or unique that neither a faction node nor a
 // schedule placed may be the boss of a quest stage, which we cannot tell on 4090 (boss::stage_of): hiding it would
-// leave our quest without its boss. Ours stays, and the host's copy waits instead (boss_share.cpp).
+// leave our quest without its boss. Ours stays, and the host's copy waits instead; if a sequence brought it in, what
+// either of us takes off it comes off both (boss_share.cpp).
 // A camp member is its camp's business (boss_share.cpp keeps none), so it is matched like the rest.
 // Only for our own loads: a copy's comes without its origin.
-// shortcut: a unique on a road stays too, and each of us fights their own; until a 4090 load's stage can be read.
+// shortcut: a unique on a road stays too, and each of us fights their own; until a 4090 load says which is a quest's.
 inline std::optional<Spawn> own_spawn(std::span<const uint8_t> load) {
     const auto h = enemy_load::read_head(load);
     const auto tail = enemy_load::parse_tail(load);

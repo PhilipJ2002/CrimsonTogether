@@ -58,6 +58,8 @@ uint32_t capture_pet_present();
 std::optional<proto::PetInfo> capture_pet_info();
 // Our own player actor's key (0xA01...), 0 until a save was loaded.
 uint32_t capture_own_player_key();
+// Our last Move named a parent: we are on a mount or carried. Any thread.
+bool capture_own_mounted();
 // Counters of our own player's deaths (NotifyHandleDeadAck), revives
 // (ReviveAck) and own checkpoint-revive / loading requests (revive.h).
 struct OwnLife {

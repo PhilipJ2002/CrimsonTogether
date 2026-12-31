@@ -25,6 +25,7 @@
 #include "common/hit_batch.h"
 #include "common/keys.h"
 #include "mod/net/local_capture.h"
+#include "mod/net/loot_twin.h"
 #include "mod/net/native_suppress.h"
 #include "mod/net/remote_puppet.h"
 #include "mod/net/share_state.h"
@@ -50,7 +51,7 @@ constexpr uint16_t kOpAttackByCollisionReq = 2244;  // u32 victim | u32 attacker
 // The finishing arrow (hit_batch.h) starts 1.5 m before the enemy at chest
 // height, so it flies into it.
 constexpr float kArrowLead = 1.5f, kArrowHeight = 1.2f;
-std::atomic<bool> g_finish_arrow{false};
+std::atomic<bool> g_finish_arrow{false}, g_finish_swing{false};
 std::atomic<float> g_hp_scale{1.0f};
 // Duel (minigames.h): the game never lists the other player's copy as a target of our blows
 // (a friendly actor here), so our blows near them count (Co-op+'s idea): one per 350 ms, only
@@ -179,8 +180,11 @@ struct Attack {
     std::map<int, int> base_votes;  // base HP x10 -> clean blows (the mode wins: crits are x2, 4 %)
     uint32_t clean = 0, no_damage = 0, staggers = 0, blows = 0;
     Bytes ata, aar, buff;  // latest templates; aar and buff from the same server batch
+    // What of them lasts into later sessions (hit_batch.h portable_*), or came from CrimsonTogether_learnt.txt.
+    Bytes kept_ata, kept_aar, kept_buff;
 };
 std::map<uint64_t, Attack> g_attacks;
+Bytes g_swing;  // the AttackTargetAck of one of our swings, for finish_swing (better_swing)
 // Variant -> its defence factor x100 -> blows that gave it, from its first
 // blows with an attack we know (seeds as fallback). The mode wins: a crit on
 // the first blow made one type 1.72 instead of 0.86 (live test, 6 Oct).
@@ -365,18 +369,22 @@ void log_unsent(uint16_t op, const uint8_t* p, size_t n) {
     }
     if (u32_at(p + 1) != own) return;
     const auto targets = targets_of(p, n);
+    if (!may_be_blow(head->tag, targets.size())) return;  // no miss, and it would use up the lines below
     auto& [named, none] = s_acts[head->act];
     if (std::ranges::any_of(targets, is_enemy_copy_key)) {
         ++named;
         return;
     }
+    // Our own second blow for a kill with credit (loot_twin.cpp, share_blow): on our server's enemy, no miss.
+    if (!targets.empty() && std::ranges::all_of(targets, loot_made_this_kill)) return;
     if (none >= 3 || s_none >= 80) return;  // a few of each attack
     const float d = nearest_copy_m(own);
     if (d < 0 || d > kNearCopyM) return;
     ++none, ++s_none;
     log::info("Piece 4: our attack {} named no copy, {:.1f} m from one ({} B, accessor type {}, tag {}, {} other "
-              "target(s); {} of its blows named one so far)",
-              act_text(head->act), d, n, head->type, head->tag, targets.size(), named);
+              "target(s){}; {} of its blows named one so far)",
+              act_text(head->act), d, n, head->type, head->tag, targets.size(),
+              targets.empty() ? std::string() : std::format(", one is 0x{:08X}", targets.front()), named);
 }
 
 // Our server learns of a blow ~9 ms after our DoFrameEventReq (pieza4-capturas.md §4.1).
@@ -408,6 +416,8 @@ void on_attack_target(const uint8_t* p, size_t n, uint32_t own) {
             log::info("Piece 4: our blow {} (no damage learnt yet) came back with flags {:02X}", act_text(act), flags);
         }
         a.ata.assign(p, p + n);
+        if (auto k = portable_ata(p, n)) a.kept_ata = std::move(*k);
+        if (better_swing(a.ata, g_swing)) g_swing = a.ata;
         g_last_blow[target] = {act, flags, t};
         return;
     }
@@ -443,6 +453,7 @@ void on_buff(const uint8_t* p, size_t n) {
     Attack& a = g_attacks[g_pending_aar.act];
     a.aar = std::move(g_pending_aar.aar);
     a.buff.assign(p, p + n);
+    if (Bytes r = a.aar, b = a.buff; portable_stagger(r, b)) a.kept_aar = std::move(r), a.kept_buff = std::move(b);
     g_last_stagger_act = g_pending_aar.act;
     if (g_stagger_layout.saw(true)) {
         log::info("Piece 4: learnt how our blow {} staggers an enemy (buff {}): the other player's can now too",
@@ -546,8 +557,8 @@ bool vary_hp(uint32_t enemy, int32_t delta) {
     return sniffer_inject_c2s(packet(kOpVaryStatCheatReq, b, sizeof b));
 }
 
-// The finishing blow: a collision owned by our player, from the other
-// player's copy towards the enemy, so the kill is a normal one (skill XP,
+// The finishing blow: a collision owned by our player, pushing the enemy
+// away from the other player's copy (finisher_dir), so the kill is a normal one (skill XP,
 // challenges; KillCheatReq and the "fatal" run-out give none).
 bool send_collision(uint32_t enemy, bool arrow) {
     const uint32_t own = capture_own_player_key();
@@ -564,9 +575,8 @@ bool send_collision(uint32_t enemy, bool arrow) {
     if (!from) from = game::actor_world_position(own);
     if (!own || !at || !from) return false;
     uint8_t b[44] = {};
-    const float dx = at->x - from->x, dz = at->z - from->z;
-    const float len = std::sqrt(dx * dx + dz * dz) + 1e-4f;
-    const float dir[3] = {dx / len, 0.0f, dz / len};
+    const proto::Vec3 way = finisher_dir(*from, *at, arrow);
+    const float dir[3] = {way.x, way.y, way.z};
     const float point[3] = {at->x - (arrow ? dir[0] * kArrowLead : 0.0f), at->y + (arrow ? kArrowHeight : 1.0f),
                             at->z - (arrow ? dir[2] * kArrowLead : 0.0f)};
     const uint32_t projectile = arrow ? kArrowProjectile : kCollisionProjectile;
@@ -666,37 +676,50 @@ DelayedBlows g_delayed;  // network thread
 
 void apply_hit(const proto::GameEvent& ev);
 
-bool guest_hits_aim_s2c(uint8_t* packet, size_t size) {
+size_t guest_hits_aim_s2c(uint8_t* packet, size_t size) {
     constexpr uint16_t kSize = 219;  // a projectile's
-    if (size != 5 + kSize) return false;
+    if (size != 5 + kSize) return 0;
     uint16_t op = 0, len = 0;
     std::memcpy(&op, packet, 2);
     std::memcpy(&len, packet + 3, 2);
-    if (op != kOpAttackTargetAck || len != kSize) return false;
+    if (op != kOpAttackTargetAck || len != kSize) return 0;
     const uint32_t own = capture_own_player_key();
     const uint32_t enemy = finisher_target(packet + 5, kSize, own);
-    if (!enemy) return false;
+    if (!enemy) return 0;
+    const bool swing_wanted =
+        g_finish_swing && u32_at(packet + 5 + kAtaAccessor + 9) == kCollisionProjectile;  // the arrow's own stays
     GuestAim a;
-    {   // the game's NetworkThread: only this copy under our lock, no game reads
+    Bytes swing;
+    {   // the game's NetworkThread: only these copies under our lock, no game reads
         std::lock_guard lock(g_mutex);
         const auto it = g_aims.find(enemy);
         if (it == g_aims.end() || !it->second.finisher_ms || now_ms() - it->second.finisher_ms >= kFinisherAnswerMs) {
-            return false;
+            return 0;
         }
         a = it->second;
+        if (swing_wanted) swing = g_swing;
     }
     Bytes ata(packet + 5, packet + size);
     const Bytes old = ata;
     // Its yaw stays the server's: whether our finisher turns its target, and which way, is not known (logged below),
     // and the host's screen, the better of the two, does not change on a guess.
-    if (!aim(ata, a.from, a.at, a.rot, /*turns=*/false)) return false;
+    if (!aim(ata, a.from, a.at, a.rot, /*turns=*/false)) return 0;
+    bool swung = false;
+    if (auto s = swing_at(std::move(swing), enemy, own, a.from, a.at, a.rot); s && s->size() <= kSize) {
+        ata = std::move(*s);
+        swung = true;
+    }
     if (a.copy_here) {  // theirs, not ours: also not learnt as an attack of ours
         put(ata, 4, kPuppetPlayer);
-        for (const size_t at : {kAtaAccessor + 1, kAtaAccessor + 19}) {  // a projectile's owner and shooter
-            if (u32_at(ata.data() + at) == own) put(ata, at, kPuppetPlayer);
+        if (!swung) {
+            for (const size_t at : {kAtaAccessor + 1, kAtaAccessor + 19}) {  // a projectile's owner and shooter
+                if (u32_at(ata.data() + at) == own) put(ata, at, kPuppetPlayer);
+            }
         }
     }
-    std::memcpy(packet + 5, ata.data(), kSize);
+    const auto sent = static_cast<uint16_t>(ata.size());
+    std::memcpy(packet + 3, &sent, 2);
+    std::memcpy(packet + 5, ata.data(), sent);
     static uint32_t s_log = 0;  // this thread only
     if (s_log < 20) {
         ++s_log;
@@ -712,16 +735,20 @@ bool guest_hits_aim_s2c(uint8_t* packet, size_t size) {
         std::memcpy(&was, old.data() + kAtaAngle, 4);
         std::memcpy(&is, ata.data() + kAtaAngle, 4);
         const auto hit = vec3_at(old, kAtaTargetPos);
-        float yaw = 0;
+        float yaw = 0, knock = 0;
         std::memcpy(&yaw, ata.data() + kAtaYaw, 4);
+        std::memcpy(&knock, ata.data() + kAtaKnock, 4);
         log::info("Piece 4: finishing hit on 0x{:08X} turned to come from them: push x,z {} -> {}, angle {:.2f} -> "
                   "{:.2f}, attacker x,z {} -> {}, its target position {:.1f} m from the enemy, flags 0x{:02X} turn {} "
-                  "yaw {:.2f}{}",
+                  "yaw {:.2f}, attack 0x{:08X}, +0x41 {:.2f}{}{}",
                   enemy, push(old), push(ata), was, is, side(old), side(ata),
                   std::hypot(hit.x - a.at.x, hit.y - a.at.y, hit.z - a.at.z), ata[kAtaFlags], ata[kAtaYawSet], yaw,
+                  u32_at(ata.data() + kAtaHash), knock,
+                  swung ? " [finish_swing: sent as our own swing]"
+                        : swing_wanted ? " [finish_swing: no swing of ours to use yet]" : "",
                   a.copy_here ? "" : " [their copy is not here: still in our name]");
     }
-    return true;
+    return 5 + ata.size();
 }
 
 bool guest_hits_finish(uint32_t enemy) {
@@ -758,7 +785,9 @@ void guest_hits_learnt_get(LearntCombat& out) {
         auto& o = out.attacks[act];
         o.base_votes = a.base_votes;
         o.clean = a.clean, o.no_damage = a.no_damage, o.staggers = a.staggers, o.blows = a.blows;
+        o.ata = a.kept_ata, o.aar = a.kept_aar, o.buff = a.kept_buff;
     }
+    out.last_stagger = g_last_stagger_act;
     for (const auto& [variant, votes] : g_defence) {
         if (!votes.empty()) out.defence[variant] = mode_of(votes) / 100.0;
     }
@@ -769,10 +798,13 @@ void guest_hits_learnt_put(const LearntCombat& in) {
     // What this session learnt already wins.
     for (const auto& [act, a] : in.attacks) {
         Attack& mine = g_attacks[act];
+        if (mine.kept_ata.empty()) mine.kept_ata = a.ata;
+        if (mine.kept_aar.empty()) mine.kept_aar = a.aar, mine.kept_buff = a.buff;
         if (mine.blows || !mine.base_votes.empty()) continue;
         mine.base_votes = a.base_votes;
         mine.clean = a.clean, mine.no_damage = a.no_damage, mine.staggers = a.staggers, mine.blows = a.blows;
     }
+    if (!g_last_stagger_act) g_last_stagger_act = in.last_stagger;
     for (const auto& [variant, f] : in.defence) {
         auto& votes = g_defence[variant];
         if (votes.empty()) votes[static_cast<int>(std::lround(f * 100))] = learnt::kKeptVotes;
@@ -789,6 +821,7 @@ void guest_hits_on_gear_change() {
 }
 
 void guest_hits_set_finish_arrow(bool on) { g_finish_arrow = on; }
+void guest_hits_set_finish_swing(bool on) { g_finish_swing = on; }
 void guest_hits_set_hp_scale(float k) { g_hp_scale = coop_scaling::clamp_scale(k); }
 
 void guest_hits_set_duel(bool on) {
@@ -1069,30 +1102,35 @@ void apply_hit(const proto::GameEvent& ev) {
     double factor = 1;
     bool no_damage = false;
     Bytes ata, aar, buff;
+    bool old_ata = false, old_stagger = false;  // the template is from CrimsonTogether_learnt.txt, not from this session
     uint64_t server_ms = 0;
     {
         std::lock_guard lock(g_mutex);
         factor = factor_locked(variant);
         auto a = g_attacks.find(act);
+        // This session's batch of that attack, else the one kept from an earlier session.
+        const auto take_stagger = [&](const Attack& x) {
+            old_stagger = x.aar.empty();
+            aar = old_stagger ? x.kept_aar : x.aar;
+            buff = old_stagger ? x.kept_buff : x.buff;
+        };
         // Stagger only for attacks that (nearly) always stagger.
         const bool known_stagger = a != g_attacks.end() && mostly_staggers(a->second.blows, a->second.staggers);
         if (a != g_attacks.end()) {
             no_damage = a->second.no_damage >= 2 && a->second.clean == 0;
             ata = a->second.ata;
-            if (known_stagger) {
-                aar = a->second.aar;
-                buff = a->second.buff;
-            }
+            if (known_stagger) take_stagger(a->second);
         }
-        // Its own batch not seen in this session (counted in an earlier one),
+        // Its own batch never seen (counted only),
         // or not enough of our own blows with that attack to know (then the
         // measured table or their game decides): the latest staggering batch of any attack.
         if (aar.empty() && (known_stagger || ((a == g_attacks.end() || a->second.blows < 5) &&
                                               (seed_staggers(act) || their_staggers)))) {
-            if (auto l = g_attacks.find(g_last_stagger_act); l != g_attacks.end()) {
-                aar = l->second.aar;
-                buff = l->second.buff;
-            }
+            if (auto l = g_attacks.find(g_last_stagger_act); l != g_attacks.end()) take_stagger(l->second);
+        }
+        if (ata.empty() && a != g_attacks.end()) {
+            ata = a->second.kept_ata;
+            old_ata = !ata.empty();
         }
         if (ata.empty()) {
             // An attack of theirs we never used: any of our templates (only the AI event matters).
@@ -1102,6 +1140,14 @@ void apply_hit(const proto::GameEvent& ev) {
                     ata = v.ata;
                     break;
                 }
+            }
+        }
+        if (ata.empty()) {  // nothing hit yet in this session: any attack's kept one
+            for (const auto& [k, v] : g_attacks) {
+                if (v.kept_ata.empty()) continue;
+                ata = v.kept_ata;
+                old_ata = true;
+                break;
             }
         }
         if (g_server_ms) server_ms = g_server_ms + (now_ms() - g_server_ms_at);
@@ -1186,6 +1232,7 @@ void apply_hit(const proto::GameEvent& ev) {
             batch.emplace_back(kOpAttackTargetAck, std::move(ata));
         }
         puppet_inject_s2c_batch(batch);
+        if (can_stagger ? old_stagger : old_ata) reaction = " (as learnt in an earlier session)";
     } else if (copy_here && !lethal) {
         reaction = " [no reaction learnt yet for that attack: hit an enemy yourself once]";
         ++g_no_reaction;
@@ -1199,7 +1246,8 @@ void apply_hit(const proto::GameEvent& ev) {
                                           factor,
                                           lethal ? ", lethal" : ""),
                   ok ? "" : " (NOT sent)",
-                  !copy_here ? " [their copy is not here: no reaction]" : staggered ? " + stagger" : reaction);
+                  !copy_here ? " [their copy is not here: no reaction]"
+                             : std::format("{}{}", staggered ? " + stagger" : "", reaction));
     }
 }
 

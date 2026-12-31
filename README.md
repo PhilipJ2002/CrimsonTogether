@@ -43,10 +43,14 @@ This is **off** until you both turn it on, each in your own launcher under **Co-
 - **Who hosts?** The one who is less far in the story.
 - The host leads: quest steps the host does also count for the guest, not the other way round.
 - Bosses are still not properly shared. With quest sharing on, a boss that no camp or schedule placed should
-  stay the guest's own, with no copy of the host's beside it, and the host's blows do not show on it. A boss may
-  still appear twice or be replaced by the host's, and the host's win can still move the guest's quest on, or
-  leave it stuck. Both save before a boss; if the guest's quest jumps, close the game and do not play on in that
-  save. If the guest sees two, the host can press Ctrl+F7 to stop sending enemies, and again after the fight.
+  stay each player's own, with no copy of the host's beside it. New, never tried in the game and **off**: when
+  you both fight the same such boss of the same scene, what one of you takes off it comes off the other's too,
+  and when one of you beats it the other's is finished. It can take a boss past a phase in which it cannot be
+  hurt and stall the quest; to try it anyway, both put `share_bosses=1` under `[coop]` in `CrimsonTogether.user.ini`. A
+  boss may still appear twice or be replaced by the host's, and the host's win can still move the guest's quest
+  on, or leave it stuck. Both save before a boss; if a quest jumps or stalls, close the game and do not play on
+  in that save. If the guest sees two, the host can press Ctrl+F7 to stop sending enemies, and again after the
+  fight.
 - Changes count from the next start out of the launcher.
 
 ## Getting an old save back
@@ -83,9 +87,14 @@ yet: if Steam asks which save to use, choose the one on this PC.
 | Ctrl+- and Ctrl+= | Duel, fishing |
 | Ctrl+0 | Stops a game |
 | Ctrl+F7 | Host only: turns the copies of your enemies (and people) in the friend's world **off**, and on again |
-| Ctrl+F12 | Writes a numbered mark in the log, for when something odd happens |
+| Ctrl+F12, or on a controller the View button held for a second (Share on PS4, Create on PS5) | Writes a numbered mark in both players' logs, for when something odd happens |
 
 To give an item, throw it away next to your friend.
+
+**Marks.** One of you makes it, once: a short notice with its number shows on both screens. Both logs get the
+same number and the maker's time of day, each followed by what that game saw at that moment (positions, the
+copies of enemies and people, what is waiting, the last hit). The game gets the button too: its own View button
+changes the camera distance, so your view may step once.
 
 ## Known gaps
 

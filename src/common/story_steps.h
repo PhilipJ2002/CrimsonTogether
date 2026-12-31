@@ -184,6 +184,11 @@ inline std::optional<Step> decode(std::span<const uint8_t> b) {
     return s;
 }
 
+// The same request of the same stage: one that goes round in one state asks it again every lap.
+inline bool same_request(const Step& a, const Step& b) {
+    return a.key == b.key && a.kind == b.kind && a.state == b.state && a.number == b.number;
+}
+
 // ---- why a step waits or is left out (for the log)
 
 inline constexpr const char* kNotHere = "our own game is not on that quest";
@@ -559,6 +564,15 @@ private:
             notes.push_back({why ? Note::What::NotSent : Note::What::Sent, s, why ? why : ""});
             if (why) continue;
             ++seq;
+            // A lap of a stage that goes round in one state (12-31: three of them, 9 steps every 17 s) replaces the
+            // one before: kept all, they would fill the book, and the oldest, real steps would make room for them.
+            // shortcut: one lap is kept, so a quest that counts by looping loses laps for a guest who was not there
+            // or lost the link; keep a count of the laps if such a quest shows up.
+            for (size_t k = 0; k < book.size(); ++k) {
+                if (book[k].once || book[k].id != id || !same_request(book[k].step, s)) continue;  // once: still owed
+                erase(k);
+                break;
+            }
             if (book.size() >= kMaxBook) {  // one of a stage that is over first
                 const auto ended = std::find_if(book.begin(), book.end(), [](const Kept& k) { return k.ended_ms != 0; });
                 erase(ended == book.end() ? 0 : ended - book.begin());
@@ -633,7 +647,10 @@ struct Guest {
     std::set<uint32_t> broken;           // keys of the stages that broke off here with a step of theirs known
     std::set<uint32_t> undone;           // of those that ended here before a save was loaded: it may not know of that
     std::map<uint32_t, uint32_t> left_in;  // those that failed, broke off or start anew -> the state they were in
-    std::deque<Way> ways;                // the last ones: in a quest that goes round, where we are tells too little
+    // The last ones: in a quest that goes round, where we are tells too little.
+    // shortcut: a stage that loops adds one every lap (12-31: every 17 s), so after some 70 minutes the oldest, also
+    // of other quests, make room; thin out the laps if a session gets that far.
+    std::deque<Way> ways;
     std::deque<Queued> queue;            // in the host's order
     std::vector<Asked> asked;            // each only once: refused or not answered, it is not repeated
     std::deque<uint32_t> recent;
@@ -771,6 +788,7 @@ struct Guest {
             else ask_again(old.step);  // it never went in, and no longer can
         }
         if (!heard) return;  // what waits may be another host's, or of a game of theirs that is gone: not a word of it
+        collapse(stages);
         // Once a step before it waits for a stage our game is on, that may lead to this one.
         // shortcut: also when our quest went another way there, and then this one is kept for as long; until a friend
         // tells of steps of long ago that happened by themselves.
@@ -790,7 +808,9 @@ struct Guest {
                 continue;
             }
             if (blocked) {
-                if (j.verdict == Verdict::Ask) tell(q, blocked);  // the only thing in its way
+                // The only thing in its way. But a way our own game has gone before is no reason to send the player
+                // over (12-31: "go to them" for a lap of a stage that goes round).
+                if (j.verdict == Verdict::Ask && !(blocked == kTooFar && gone_before(q.step))) tell(q, blocked);
                 ++i;
                 continue;
             }
@@ -930,6 +950,11 @@ private:
     static bool ours_had_time(const Step& s, uint32_t here_ms) {
         return here_ms >= s.stayed_ms + kOursFirstMs || (here_ms >= kLongStayMs && here_ms + kGoesInMs <= s.stayed_ms);
     }
+    bool gone_before(const Step& s) const {
+        return s.kind == Kind::Branch && std::any_of(ways.begin(), ways.end(), [&](const Way& w) {
+            return w.key == s.key && w.state == s.state && w.number == s.number;
+        });
+    }
     bool last_round(const Step& s) const {
         const auto it = round.find(s.key);
         return it != round.end() && s.seq <= it->second;
@@ -989,6 +1014,25 @@ private:
     void untell(F which) {
         for (Way& w : ways) {
             if (which(w)) w.told = 0;
+        }
+    }
+    // While our game is not on a quest, the laps of its loops do not pile up here (Host::release): of each request
+    // the newest waits, in the first one's place. On the quest, every lap leads us on, and none is left out.
+    // Only laps of one stay in that state: merged across a way out and back, past() would take the steps of that way
+    // along with the first lap.
+    void collapse(const Stages& stages) {
+        for (size_t i = 0; i < queue.size(); ++i) {
+            const char* why = nullptr;
+            if (stages.find(queue[i].step, why) || why != kNotHere) continue;
+            for (size_t k = i + 1; k < queue.size();) {
+                if (queue[k].step.key == queue[i].step.key && queue[k].step.state != queue[i].step.state) break;
+                if (!same_request(queue[i].step, queue[k].step)) {
+                    ++k;
+                    continue;
+                }
+                queue[i].step = queue[k].step, queue[i].heard_ms = queue[k].heard_ms;
+                queue.erase(queue.begin() + k);
+            }
         }
     }
     void enqueue(const Step& s) {

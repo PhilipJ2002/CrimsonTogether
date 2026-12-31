@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 # The version also stands in the first line of kit/*/CrimsonTogether.ini.* (tests/config_tests.cpp compares them).
-project(CrimsonDesertMultiplayer VERSION 0.6.3 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.6.4 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -18,6 +18,12 @@ add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _WIN32_WIN
                         CDMP_VERSION="${PROJECT_VERSION}")
 add_compile_options(/permissive- /utf-8 /EHsc /Zi)
 add_link_options(/DEBUG)
+# -DCDMP_ASAN=ON: the unit tests under AddressSanitizer, in a build folder of its own (not a mod for the game).
+option(CDMP_ASAN "Build with AddressSanitizer" OFF)
+if(CDMP_ASAN)
+    add_compile_options(/fsanitize=address /bigobj)
+    add_link_options(/INCREMENTAL:NO)
+endif()
 
 # Strict warnings for our own code only (third-party code keeps its defaults).
 function(cdmp_strict target)
@@ -130,6 +136,7 @@ add_library(cdmp_mod SHARED
     src/mod/net/item_gift.cpp
     src/mod/net/pair_share.cpp
     src/mod/net/fx_relay.cpp
+    src/mod/net/subtitle_share.cpp
     src/mod/render/dx12_hook.cpp
     src/mod/render/hud.cpp
     src/mod/input/pad.cpp

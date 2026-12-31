@@ -31,6 +31,7 @@
 #include "common/ride_math.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
+#include "mod/game/layer_guard.h"
 #include "mod/game/offsets.h"
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
@@ -604,6 +605,10 @@ std::atomic<uint64_t> g_events{0};
 // Riding state of the sender, from the parent (off::kMoveParent) of its Moves.
 bool g_sender_riding = false;
 int g_unmounted_moves = 0;
+// Trace riding: their horse's place as their last Move on it had it, and their Moves off it since, against that place
+// (a shot from the saddle keeps the height, getting off drops to the ground).
+float g_trace_horse[3] = {NAN, NAN, NAN};
+std::string g_trace_off;
 std::atomic<bool> g_reload_request{false};
 uint64_t g_relays_dropped = 0;
 
@@ -743,9 +748,9 @@ bool hook_tree_here(Bytes& body) {
         here = g_scene_gimmicks.count(id) != 0;
         if (auto p = g_own_pieces.find(id); p != g_own_pieces.end()) piece = p->second;
     }
+    if (!sane_pos(body, kRemoteCatchPoint)) return false;
     float point[3];
     std::memcpy(point, body.data() + kRemoteCatchPoint, sizeof point);
-    if (!std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2])) return false;
     std::memcpy(body.data() + kRemoteCatchPiece, &piece, 8);
     // A point in world coordinates (a static body): no scene object to add.
     // With scene 0 and piece -1 the client takes the point as it is
@@ -1272,6 +1277,24 @@ void layer_start(safetyhook::Context& ctx) {
     ctx.rip = reinterpret_cast<uintptr_t>(g_ret_stub);  // return at once (value unused by both callers)
 }
 
+// off::kLayerTailSite: rsi = the CC, after the starts (any actor: the game would fault there anyway).
+SafetyHookMid g_layer_tail_hook;
+std::atomic<uint32_t> g_layer_tails_skipped{0};
+std::atomic<uint32_t> g_layer_tail_key{0};
+uintptr_t g_layer_tail_resume = 0;
+
+void layer_tail(safetyhook::Context& ctx) {
+    if (!game::layer0_plays_nothing(ctx.rsi)) return;
+    __try {
+        const auto actor = *reinterpret_cast<const uintptr_t*>(ctx.rsi + 0x08);
+        g_layer_tail_key.store(*reinterpret_cast<const uint32_t*>(actor + off::kActor_Key), std::memory_order_relaxed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_layer_tail_key.store(0, std::memory_order_relaxed);
+    }
+    g_layer_tails_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_layer_tail_resume;
+}
+
 // off::kLayerActionRead: rcx = X, actor = [[X+0x60]+8]; it reads the current action of
 // the layer [[CC+0x30]+0x1B] with no null check.
 SafetyHookMid g_layer_read_hook;
@@ -1305,12 +1328,29 @@ uint32_t copy_layer_read_would_fault(uintptr_t x, bool chain_only = false) {
     }
 }
 
+// off::kLayerRecordPick: no action record was picked, so the layer keeps what it plays (any actor: the game would
+// fault in this update anyway). The hook at kLayerRecordSite stays for when this one cannot go in.
+SafetyHookMid g_layer_pick_hook;
+uintptr_t g_layer_pick_skip = 0;
+
 // off::kLayerRecordSite: skip the unchecked read of a null action record (any actor:
 // the game would fault there anyway).
 SafetyHookMid g_layer_record_hook;
 std::atomic<uint64_t> g_layer_record_skipped{0};
 uint64_t g_layer_record_skipped_logged = 0;
 uintptr_t g_layer_record_resume = 0;
+bool g_layer_flags_known = false;  // off::kLayerFlagsRead matched; set before the hook and the fallback
+
+// After a skipped record read: the empty layer is not a new action for anything that runs later.
+void drop_empty_layer_flag(uintptr_t frame, uintptr_t layer) {
+    if (g_layer_flags_known) game::drop_new_action_flag(frame, layer);
+}
+
+void layer_record_pick(safetyhook::Context& ctx) {
+    if (!game::leave_layer_as_it_is(ctx.rsp, ctx.r12, ctx.r13)) return;
+    g_layer_record_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = g_layer_pick_skip;
+}
 
 void layer_record_read(safetyhook::Context& ctx) {
     __try {
@@ -1319,6 +1359,7 @@ void layer_record_read(safetyhook::Context& ctx) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return;
     }
+    drop_empty_layer_flag(ctx.rsp, ctx.r12);
     g_layer_record_skipped.fetch_add(1, std::memory_order_relaxed);
     ctx.rip = g_layer_record_resume;
 }
@@ -1573,6 +1614,7 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
             *reinterpret_cast<uint16_t*>(c.R14 + 0x38) = 0;  // what the skipped code would have stored
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
+        drop_empty_layer_flag(c.Rsp, c.R12);
         c.Rip = g_fb_record + off::kLayerRecordResume;
         g_layer_record_skipped.fetch_add(1, std::memory_order_relaxed);
         g_fb_caught.fetch_add(1, std::memory_order_relaxed);
@@ -1586,6 +1628,7 @@ LONG CALLBACK guard_fallback(PEXCEPTION_POINTERS ep) {
             *reinterpret_cast<uint16_t*>(c.R14 + 0x38) = 0;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
+        drop_empty_layer_flag(c.Rsp, c.R12);
         c.Rip = g_fb_record_reloc + off::kLayerRecordResume;
         g_layer_record_skipped.fetch_add(1, std::memory_order_relaxed);
         g_fb_caught.fetch_add(1, std::memory_order_relaxed);
@@ -2052,9 +2095,10 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
                 std::lock_guard lock(g_mutex);
                 g_spawned = false;
             }
-            log::warn("Puppet: the other player's character is not a plain player load (records {}/{}, {}:{}); "
-                      "not loaded{}",
+            log::warn("Puppet: the other player's character is not a plain player load (records {}/{}, {}:{}, "
+                      "character key 0x{:X}); not loaded{}",
                       u ? static_cast<int>(u->size()) : -1, b ? static_cast<int>(b->size()) : -1, why, heads,
+                      load_records::character_key(user),
                       other_char ? std::format(" - they play another character (sender player 0x{:08X}, "
                                                "index {}); only Kliff can be shown so far",
                                                info.player_key, (*u)[1].index)
@@ -2950,6 +2994,9 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             // The parent as the sender sent it: riding / carried decisions below
             // and in StartAction use it, whatever the copy gets.
             const uint32_t raw_parent = u32_at(payload, off::kMoveParent);
+            if (raw_parent == kPuppetHorse || (g_sender_horse && raw_parent == g_sender_horse)) {
+                std::memcpy(g_trace_horse, payload.data() + move_parent::kLocalPos, sizeof g_trace_horse);
+            }
             if (raw_parent == 0xFFFFFFFFu) {
                 g_last_free_move = payload;
             } else if (!(raw_parent == kPuppetHorse && g_horse_enabled && horse_copy_present())) {
@@ -3152,6 +3199,13 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 const uint32_t parent = raw_parent;
                 const uint32_t horse = g_sender_horse;
                 const bool riding = horse && (parent == kPuppetHorse || parent == horse);
+                if (!riding && g_sender_riding) {
+                    if (g_unmounted_moves == 0) g_trace_off.clear();
+                    float at[3];
+                    std::memcpy(at, payload.data() + move_parent::kWorldPos, sizeof at);
+                    g_trace_off += std::format(" (up {:+.2f} aside {:.2f} parent 0x{:X})", at[1] - g_trace_horse[1],
+                                               std::hypot(at[0] - g_trace_horse[0], at[2] - g_trace_horse[2]), parent);
+                }
                 if (riding && rebuilt_move) {
                     // No horse copy: the copy never mounted and has nothing to undo.
                 } else if (riding) {
@@ -3170,6 +3224,19 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                     g_reload_request = true;
                     log::info("Puppet: the sender dismounted; reloading the {} (no rider link)",
                               keep ? "rider, the horse stays" : "copy");
+                    static int traced = 0;  // shortcut: silent past 100 reloads
+                    if (traced < 100) {
+                        if (traced++ == 0) {
+                            log::info("Trace riding: is shooting from the saddle read as getting off? Theirs: their "
+                                      "Moves off the horse against its last place, and their figure's state as it is "
+                                      "loaded again.");
+                        }
+                        const auto method = game::actor_move_method(kPuppetPlayer);
+                        const auto frozen = game::transform_sync_frozen(kPuppetPlayer);
+                        log::info("Trace riding: reload: figure's movement method {}, frozen {};{}",
+                                  method ? static_cast<int>(*method) : -1, frozen ? static_cast<int>(*frozen) : -1,
+                                  g_trace_off);
+                    }
                 }
             }
             break;
@@ -3842,6 +3909,15 @@ void puppet_tick() {
         }
         total += starts;
     }
+    if (const uint32_t tails = g_layer_tails_skipped.exchange(0, std::memory_order_relaxed)) {
+        static uint32_t total = 0;
+        if (total == 0 || total / 100 != (total + tails) / 100) {
+            log::info("Puppet: actor 0x{:08X}'s layer played nothing after an action came to it (exe+0x9CF0B8 "
+                      "would have crashed); the rest of that step was left out {} times",
+                      g_layer_tail_key.load(std::memory_order_relaxed), total + tails);
+        }
+        total += tails;
+    }
     if (const uint64_t motion = g_motion_skipped.load(std::memory_order_relaxed); motion != g_motion_skipped_logged) {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
@@ -3943,8 +4019,8 @@ void puppet_tick() {
         static uint64_t last_log = 0;
         const uint64_t now = steady_ms();
         if (g_layer_record_skipped_logged == 0 || now - last_log >= 5000) {
-            log::info("Puppet: a layer update met an empty action record; the read that crashed (exe+0x{:X}) was "
-                      "skipped {} times", off::kLayerRecordSite + off::kLayerRecordHookAt + 5, recs);
+            log::info("Puppet: a layer update met an empty action record; {} {} times",
+                      g_layer_pick_hook ? "the layer kept its action" : "the read that crashed was skipped", recs);
             last_log = now;
             g_layer_record_skipped_logged = recs;
         }
@@ -4483,6 +4559,19 @@ bool puppet_install_layer_guards() {
                 if (!g_layer_start_hook) {
                     log::warn("Puppet: action start (exe+0x{:X}) not recognised: not guarded", off::kLayerStart);
                 }
+                if (fallback_bytes_ok(base + off::kLayerTailSite, off::kLayerTailSiteHead, 0,
+                                      sizeof off::kLayerTailSiteHead) &&
+                    fallback_bytes_ok(base + off::kLayerTailResume, off::kLayerTailResumeHead, 0,
+                                      sizeof off::kLayerTailResumeHead)) {
+                    g_layer_tail_resume = base + off::kLayerTailResume;
+                    auto tail = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kLayerTailSite),
+                                                            layer_tail);
+                    if (tail) g_layer_tail_hook = std::move(*tail);
+                }
+                if (!g_layer_tail_hook) {
+                    log::warn("Puppet: after an action start (exe+0x{:X}) not recognised: not guarded",
+                              off::kLayerTailSite);
+                }
                 // Optional: without it the guard still stands, as on 0.5.3 and before.
                 uint8_t h4[sizeof off::kLayerActionReadHead], s4[sizeof off::kLayerActionReadSiteHead];
                 if (game::safe_read(base + off::kLayerActionRead, h4, sizeof h4) &&
@@ -4497,6 +4586,26 @@ bool puppet_install_layer_guards() {
                     auto read = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kLayerActionRead),
                                                             copy_layer_read);
                     if (read) g_layer_read_hook = std::move(*read);
+                }
+                g_layer_flags_known = fallback_bytes_ok(base + off::kLayerFlagsRead, off::kLayerFlagsReadHead, 0,
+                                                        sizeof off::kLayerFlagsReadHead);
+                if (!g_layer_flags_known) {
+                    log::warn("Puppet: new-action flags (exe+0x{:X}) not recognised: an empty action record is only "
+                              "partly guarded", off::kLayerFlagsRead);
+                }
+                if (g_layer_flags_known &&
+                    fallback_bytes_ok(base + off::kLayerRecordPick, off::kLayerRecordPickHead, 0,
+                                      sizeof off::kLayerRecordPickHead) &&
+                    fallback_bytes_ok(base + off::kLayerPickSkip, off::kLayerPickSkipHead, 0,
+                                      sizeof off::kLayerPickSkipHead)) {
+                    g_layer_pick_skip = base + off::kLayerPickSkip;
+                    auto pick = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kLayerRecordPick),
+                                                            layer_record_pick);
+                    if (pick) g_layer_pick_hook = std::move(*pick);
+                }
+                if (!g_layer_pick_hook) {
+                    log::warn("Puppet: layer record pick (exe+0x{:X}) not recognised: an empty action record is only "
+                              "partly guarded", off::kLayerRecordPick);
                 }
                 uint8_t s5[sizeof off::kLayerRecordSiteHead] = {};
                 std::string record_why;  // why it is not guarded (a player 12-04: 2 of 70 sessions)
@@ -4675,25 +4784,28 @@ bool puppet_install_layer_guards() {
             g_layers_skip_hook = {};
             g_motion_skip_hook = {};
             g_layer_start_hook = {};
+            g_layer_tail_hook = {};
             g_layer_read_hook = {};
             g_layer_fix1_hook = {};
             g_layer_fix2_hook = {};
             g_layer_read_fixed = false;
             g_layer_read_fixed_early = false;
+            g_layer_pick_hook = {};
             g_layer_record_hook = {};
             g_layer_play_hook = {};
             g_layer_play2_hook = {};
             return false;
         }
         log::info("Puppet: action-layer crash guard installed (layer read guard {}, record guard {}, play guard {}, "
-                  "second play guard {})",
+                  "second play guard {}, after-start guard {}, empty-record guard {})",
                   g_layer_read_fixed ? (g_layer_read_hook ? "on, blank stand-in + entry check" : "on, blank stand-in")
                   : g_layer_read_hook ? "on, skip" : "OFF",
                   g_layer_record_hook                       ? "on"
                   : (g_fb_handler && (g_fb_record || g_fb_record_reloc)) ? "fallback"
                                                                       : "OFF",
                   g_layer_play_hook ? "on" : (g_fb_handler && g_fb_play) ? "fallback" : "OFF",
-                  g_layer_play2_hook ? "on" : (g_fb_handler && g_fb_play2) ? "fallback" : "OFF");
+                  g_layer_play2_hook ? "on" : (g_fb_handler && g_fb_play2) ? "fallback" : "OFF",
+                  g_layer_tail_hook ? "on" : "OFF", g_layer_pick_hook ? "on" : "OFF");
     }
     return true;
 }

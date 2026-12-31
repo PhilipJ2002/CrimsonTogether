@@ -7,10 +7,12 @@
 // - each enemy type's defence;
 // - what each enemy attack takes from them and how often it staggers them
 //   (player_hits.cpp).
-// Numbers only: the packet templates name actors of one session and are
-// learnt again in each one. The file is plain text, one fact per line; a
-// line that does not parse or is out of range is skipped, and a file of
-// another game build is ignored (attack hashes may change with a patch).
+// - how their blows make an enemy react, as templates with everything of
+//   that session taken out (hit_batch.h portable_*), so the other player's
+//   blows make enemies flinch from the first fight.
+// The file is plain text, one fact per line; a line that does not parse or is
+// out of range is skipped, and a file of another game build is ignored (attack
+// hashes and message layouts may change with a patch).
 
 #include <algorithm>
 #include <charconv>
@@ -23,12 +25,15 @@
 #include <string_view>
 #include <vector>
 
+#include "common/hit_batch.h"
+
 namespace cdmp {
 
 struct LearntCombat {
     struct Attack {  // one of our attacks: accessor action hash << 32 | frame
         std::map<int, int> base_votes;  // base HP x10 -> clean blows that gave it
         uint32_t clean = 0, no_damage = 0, staggers = 0, blows = 0;
+        hit_batch::Bytes ata, aar, buff;  // portable templates; empty: none
     };
     struct Reaction {  // an enemy attack on us: how often it staggered us
         uint32_t blows = 0, staggers = 0;
@@ -38,6 +43,7 @@ struct LearntCombat {
     std::map<uint64_t, int64_t> enemy_hits;   // variant << 32 | attack hash -> HP x1000 it took from us
     std::map<uint32_t, int64_t> enemy_types;  // variant -> HP x1000 of its latest blow on us
     std::map<uint64_t, Reaction> reactions;   // variant << 32 | attack hash
+    uint64_t last_stagger = 0;                // the attack of the latest stagger, lent to others
 
     bool empty() const {
         return attacks.empty() && defence.empty() && enemy_hits.empty() && enemy_types.empty() && reactions.empty();
@@ -102,6 +108,30 @@ inline std::string format(const LearntCombat& c, uint32_t game_build) {
                       static_cast<uint32_t>(key), std::min(r.blows, kKeptBlows), scaled(r.staggers, r.blows));
         out += line;
     }
+    if (c.last_stagger) {
+        std::snprintf(line, sizeof line, "laststagger %08X %u\n", static_cast<uint32_t>(c.last_stagger >> 32),
+                      static_cast<uint32_t>(c.last_stagger));
+        out += line;
+    }
+    // The templates come last and only as far as the file may grow: never at the cost of the numbers.
+    const auto add = [&](const char* kind, uint64_t act, const hit_batch::Bytes& a, const hit_batch::Bytes& b) {
+        if (a.empty()) return;
+        std::snprintf(line, sizeof line, "%s %08X %u ", kind, static_cast<uint32_t>(act >> 32),
+                      static_cast<uint32_t>(act));
+        std::string s = line;
+        for (const auto* bytes : {&a, &b}) {
+            for (const uint8_t v : *bytes) {
+                s += "0123456789ABCDEF"[v >> 4];
+                s += "0123456789ABCDEF"[v & 15];
+            }
+        }
+        s += '\n';
+        if (out.size() + s.size() <= kMaxFileBytes) out += s;
+    };
+    for (const auto& [act, a] : c.attacks) {
+        add("ata", act, a.ata, {});
+        add("stagger", act, a.aar, a.buff);
+    }
     return out;
 }
 
@@ -126,6 +156,17 @@ bool num(std::string_view s, T& v, int base = 10) {
 inline bool real(std::string_view s, double& v) {
     const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
     return r.ec == std::errc{} && r.ptr == s.data() + s.size() && std::isfinite(v);
+}
+
+inline bool unhex(std::string_view s, hit_batch::Bytes& out) {
+    if (s.size() % 2 || s.size() > 1024) return false;
+    out.resize(s.size() / 2);
+    for (size_t i = 0; i < out.size(); ++i) {
+        const char* at = s.data() + 2 * i;
+        const auto r = std::from_chars(at, at + 2, out[i], 16);
+        if (r.ec != std::errc{} || r.ptr != at + 2) return false;
+    }
+    return true;
 }
 
 // nullopt: not our file, or learnt in another game build.
@@ -169,6 +210,27 @@ inline std::optional<LearntCombat> parse(std::string_view text, uint32_t game_bu
             if (base > 0) a.base_votes[base] = votes;
             a.clean = clean, a.no_damage = no_damage, a.staggers = staggers, a.blows = blows;
             c.attacks[static_cast<uint64_t>(hash) << 32 | frame] = std::move(a);
+        } else if ((f[0] == "ata" || f[0] == "stagger") && f.size() == 4 && c.attacks.size() < kMaxEntries) {
+            uint32_t hash = 0, frame = 0;
+            hit_batch::Bytes b;
+            if (!num(f[1], hash, 16) || !num(f[2], frame) || !unhex(f[3], b)) continue;
+            const uint64_t act = hit_batch::act_key(hash, frame);
+            if (f[0] == "ata") {
+                auto t = hit_batch::portable_ata(b.data(), b.size());
+                if (t && hit_batch::act_of(t->data() + hit_batch::kAtaAccessor) == act) {
+                    c.attacks[act].ata = std::move(*t);
+                }
+            } else if (b.size() == hit_batch::kAarSize + hit_batch::kBuffSize) {
+                const auto half = b.begin() + static_cast<ptrdiff_t>(hit_batch::kAarSize);
+                hit_batch::Bytes aar(b.begin(), half), buff(half, b.end());
+                if (hit_batch::portable_stagger(aar, buff)) {
+                    c.attacks[act].aar = std::move(aar);
+                    c.attacks[act].buff = std::move(buff);
+                }
+            }
+        } else if (f[0] == "laststagger" && f.size() == 3) {
+            uint32_t hash = 0, frame = 0;
+            if (num(f[1], hash, 16) && num(f[2], frame)) c.last_stagger = hit_batch::act_key(hash, frame);
         } else if (f[0] == "defence" && f.size() == 3 && c.defence.size() < kMaxEntries) {
             uint32_t variant = 0;
             double factor = 0;

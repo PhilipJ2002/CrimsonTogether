@@ -41,6 +41,11 @@ void test_enemy_copy_place() {
 
 void test_move_parent() {
     namespace mp = cdmp::move_parent;
+    {   // A rider's own transform (31-12) is its seat; the loading park and a real place are not.
+        const float seat[3] = {-0.1f, 1.5f, 0.5f}, park[3] = {0.0f, 1000.0f, 0.0f};
+        const float road[3] = {-10292.4f, 544.3f, -4228.4f};
+        CHECK(mp::is_seat(seat) && !mp::is_seat(park) && !mp::is_seat(road));
+    }
     {   // The sender's filler Move (31-12): on a mount our place stays out of the seat and the horse's place.
         const float seat[3] = {0.0f, 1.54f, 0.6f}, horse[3] = {-10581.8f, 558.0f, -4303.1f};
         const float shown[3] = {-10581.3f, 559.6f, -4303.5f}, went[3] = {-10580.3f, 559.6f, -4302.5f};

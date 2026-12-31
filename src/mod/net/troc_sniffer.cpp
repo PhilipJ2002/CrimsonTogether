@@ -403,9 +403,12 @@ void on_recv_packet(safetyhook::Context& ctx) {
         uint16_t n = 0;
         uint8_t b[5 + 219];
         if (guarded_copy(&n, reinterpret_cast<const void*>(ctx.rsp + off::kHookArgSizeStackOffset), sizeof n) &&
-            n == sizeof b && guarded_copy(b, reinterpret_cast<const void*>(ctx.r9), sizeof b) &&
-            guest_hits_aim_s2c(b, sizeof b)) {
-            guarded_copy(reinterpret_cast<void*>(ctx.r9), b, sizeof b);
+            n == sizeof b && guarded_copy(b, reinterpret_cast<const void*>(ctx.r9), sizeof b)) {
+            // Its size may shrink (finish_swing): the game must be told.
+            if (const auto m = static_cast<uint16_t>(guest_hits_aim_s2c(b, sizeof b));
+                m && guarded_copy(reinterpret_cast<void*>(ctx.r9), b, m)) {
+                guarded_copy(reinterpret_cast<void*>(ctx.rsp + off::kHookArgSizeStackOffset), &m, sizeof m);
+            }
         }
     }
     capture(Dir::ServerToClient, 0, reinterpret_cast<const uint8_t*>(ctx.r9), ctx.rsp);
@@ -746,6 +749,8 @@ bool head_matches(uintptr_t addr, const uint8_t* expected, size_t n) {
 }  // namespace
 
 bool sniffer_world_loading() { return world_loading(); }
+
+std::string sniffer_message_name(uint16_t op) { return name_for(op); }
 
 std::string sniffer_enemy_delivery(uint32_t key) {
     std::lock_guard lock(g_enemy_delivery_mutex);

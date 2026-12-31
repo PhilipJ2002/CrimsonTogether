@@ -35,6 +35,13 @@ void test_pet_copy() {
     std::memcpy(at, good.data() + good.size() - 100 - 8 - 12 - 16 - 12, 12);
     CHECK(at[0] == 1.0f && at[1] == 2.0f && at[2] == 3.0f);
 
+    auto named = pet_load(user, player, pet);  // 2 + 9, then the second record's length and body
+    const uint32_t who = 0x00030201;
+    std::memcpy(named.data() + 2 + 9 + 2 + 0x16, &who, 4);
+    CHECK(lr::character_key(named) == who);
+    named.pop_back();
+    CHECK(!lr::character_key(named) && !lr::character_key({}));
+
     auto other = pet_load(user, player, pet);
     const uint32_t ours = 0xB0100003;  // e.g. a horse of theirs: an actor of ours may have that key here
     std::memcpy(other.data() + 60, &ours, 4);

@@ -142,7 +142,7 @@ public:
                                            "EnemySpawn",  "EnemyRemove", "EnemyState", "EnemyZone",
                                            "Loading",     "Chat",        "Revive",     "Game",   "Share",
                                            "Story",       "Boss",        "EnemyTwin",  "Item",   "Pair",
-                                           "People",      "Pet"};
+                                           "People",      "Pet",         "CopyPose", "Subtitle"};
         switch (k >> 8) {
             case kControl: return "Control";
             case kState: return "State";

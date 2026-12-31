@@ -3,10 +3,15 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <deque>
+#include <filesystem>
 #include <format>
+#include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 #include "common/item_offer.h"
 #include "mod/game/actor_lookup.h"
@@ -62,6 +67,118 @@ Giver g_giver([] {
 Taker g_taker;
 uint8_t g_slot = 0;  // which of our characters the game's own requests name
 
+// ---- Trace gifts: log only. What would it take to hand over gear whole, and when does the game save?
+std::unordered_map<uint64_t, Bytes> g_values;  // item number -> its whole value as the game last sent it
+std::deque<Bytes> g_thrown_values;             // of what we threw away, until it comes back
+uint64_t g_changed_at = 0;                     // GetTickCount64 of our last item change; 0: none
+std::filesystem::file_time_type g_changed_file_time;
+
+// Once a session, before the first line.
+void trace_header() {
+    static std::once_flag told;
+    std::call_once(told, [] {
+        log::info("Trace gifts: what does a thrown item's whole value hold, is it the same when picked up again, and "
+                  "how soon after an item change does the game write its save? (+offset=bytes, against a plain item)");
+    });
+}
+
+// Caller holds g_mutex.
+void trace_changed() {
+    g_changed_at = GetTickCount64();
+    g_changed_file_time = std::filesystem::file_time_type::clock::now();
+}
+
+// Caller holds g_mutex. Keeps the values a message brings; for one of ours that brings a thrown kind back, the line.
+std::string trace_values(Span p, size_t head, bool added) {
+    std::string back;
+    if (p.size() <= head || (p.size() - head) % kItemSize) return back;
+    for (size_t at = head; at < p.size(); at += kItemSize) {
+        const Span v = p.subspan(at, kItemSize);
+        const uint64_t no = get<uint64_t>(v, 0);
+        const auto t = added ? std::find_if(g_thrown_values.begin(), g_thrown_values.end(),
+                                            [&](const Bytes& b) { return get<uint32_t>(b, 8) == get<uint32_t>(v, 8); })
+                             : g_thrown_values.end();
+        if (t != g_thrown_values.end()) {
+            back = std::format("Trace gifts: kind {} came to our bag, {} number; against what we threw away:{}",
+                               get<uint32_t>(v, 8), get<uint64_t>(*t, 0) == no ? "the same" : "a new",
+                               differences(*t, v));
+            g_thrown_values.erase(t);
+        }
+        if (g_values.size() >= 8192) g_values.clear();
+        g_values[no] = Bytes(v.begin(), v.end());
+    }
+    return back;
+}
+
+// shortcut: silent past 200 lines here and 150 save writes below; a missing line then proves nothing.
+void trace_line(const std::string& line) {
+    static std::atomic<int> lines{0};  // the sniffer's thread and the network's
+    if (line.empty() || lines++ >= 200) return;
+    trace_header();
+    log::info("{}", line);
+}
+
+// Network thread: a throw of ours, offered or not.
+void trace_thrown(const ThrowWatch::Thrown& t) {
+    if (!t.key) return;
+    Bytes value;
+    {
+        Lock lock(g_mutex);
+        if (const auto v = g_values.find(t.no); v != g_values.end()) {
+            value = v->second;
+            g_thrown_values.push_back(value);
+            if (g_thrown_values.size() > 8) g_thrown_values.pop_front();
+        }
+    }
+    std::string differs = " (its whole value was never seen)";
+    if (!value.empty()) {
+        Bytes plain = plain_item(get<uint32_t>(value, 8), get<int64_t>(value, 0xE));
+        put(plain, 0, get<uint64_t>(value, 0));
+        differs = differences(plain, value);
+    }
+    trace_line(std::format("Trace gifts: threw away {} x kind {}, {}; its value:{}", t.count, t.key, fate(t), differs));
+}
+
+// Network thread, no lock held: the save files' times only, nothing is opened for writing or read.
+void trace_save_writes() {
+    static uint64_t looked_at = 0;
+    static std::map<std::filesystem::path, std::filesystem::file_time_type> seen;
+    static int lines = 0;
+    const uint64_t now = GetTickCount64();
+    std::filesystem::file_time_type changed;
+    {
+        Lock lock(g_mutex);
+        if (!g_changed_at || now - g_changed_at > 10 * 60 * 1000 || now - looked_at < 2000 || lines >= 150) return;
+        changed = g_changed_file_time;
+    }
+    looked_at = now;
+    wchar_t local[MAX_PATH * 2] = {};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH * 2);
+    if (n == 0 || n >= MAX_PATH * 2) return;
+    std::error_code ec;
+    const auto root = std::filesystem::path(local) / L"Pearl Abyss" / L"CD" / L"save";
+    for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != L".save") continue;
+        std::error_code se;
+        const auto at = std::filesystem::last_write_time(it->path(), se);
+        if (se || lines >= 150) continue;
+        // Every write after the first look: one right before another item change counts too.
+        const auto [last, first] = seen.try_emplace(it->path(), at);
+        if (first ? at <= changed : last->second == at) continue;
+        last->second = at;
+        ++lines;
+        trace_header();
+        // Without the first folder, which is named after the player's account.
+        const auto inside = it->path().lexically_relative(root);
+        std::filesystem::path shown;
+        for (auto part = std::next(inside.begin()); part != inside.end(); ++part) shown /= *part;
+        const auto name = (shown.empty() ? inside : shown).generic_u8string();
+        log::info("Trace gifts: save file {} written {:+.1f} s from our last item change",
+                  std::string(name.begin(), name.end()),
+                  std::chrono::duration<double>(at - changed).count());
+    }
+}
+
 // The sniffer thread has no clock of the link's: one of our own for both.
 uint32_t clock_ms() { return static_cast<uint32_t>(GetTickCount64()); }
 
@@ -75,6 +192,7 @@ bool may_log() {
 struct ItemView {
     std::optional<Facts> facts;  // nullopt: this game cannot tell
     std::string name;
+    std::string traits;  // Trace gifts: more of the kind's fields, as they are
 };
 
 // No C++ objects here: SEH and destructors don't mix.
@@ -120,7 +238,7 @@ ItemView look_up(uint32_t key) {
         return why.empty();
     }();
     static bool failed = false;
-    ItemView v{std::nullopt, std::format("item #{}", key)};
+    ItemView v{std::nullopt, std::format("item #{}", key), {}};
     if (!usable || failed) return v;
     const auto table = game::read_ptr(off::kImageBase + kItemTable);
     const auto slots = table ? game::read_ptr(*table + 0x18) : std::nullopt;
@@ -146,6 +264,15 @@ ItemView look_up(uint32_t key) {
     f.equipment = get<uint16_t>(b, 0x4A) != 0xFFFF;
     f.money = get<uint64_t>(b, 0x218) != 0;
     v.facts = f;
+    // Offsets of 1.0.0.4090 as read in the exe, never checked live: levels and sockets sit behind two pointers.
+    const auto behind = [&](size_t at, uint32_t off_) {
+        const auto x = game::read<uint32_t>(get<uint64_t>(b, at) + off_);
+        return x ? std::format("0x{:X}", *x) : std::string("?");
+    };
+    v.traits = std::format("type 0x{:X} equipType 0x{:X} gimmick 0x{:X} discardable {} singly {} usedAtOnce {} stack {} "
+                           "levels {} sockets {}",
+                           get<uint16_t>(b, 0x38), get<uint16_t>(b, 0x4A), get<uint16_t>(b, 0x52), b[0x1C], b[0x1D],
+                           b[0x31], f.max_stack, behind(0x190, 8), behind(0x188, 0x20));
     if (std::string name = item_name(info + 0x90); !name.empty()) v.name = std::move(name);
     return v;
 }
@@ -194,11 +321,13 @@ bool key_pressed() {
 }
 
 void on_thrown(const ThrowWatch::Thrown& t, uint32_t now) {
+    trace_thrown(t);
     if (!friend_is_near()) {
         log::info("Items: threw away {} x item {}; the other player is not within {:.0f} m: not offered", t.count, t.key, kNearM);
         return;
     }
-    const ItemView item = t.key ? look_up(t.key) : ItemView{std::nullopt, "This item"};
+    const ItemView item = t.key ? look_up(t.key) : ItemView{std::nullopt, "This item", {}};
+    if (!item.traits.empty()) trace_line(std::format("Trace gifts: kind {} \"{}\": {}", t.key, item.name, item.traits));
     const char* why = t.problem ? t.problem : why_not(item.facts, t.enchant, t.count);
     if (!why) {
         Lock lock(g_mutex);
@@ -318,26 +447,40 @@ void items_observe_s2c(const uint8_t* packet, size_t size) {
             break;
         case kOpAddItemToInventoryAck: {
             const uint32_t own = capture_own_player_key();
-            Lock lock(g_mutex);
-            g_watch.on_items(p, 12);
-            g_taker.on_added(p, own);
+            std::string back;
+            {
+                Lock lock(g_mutex);
+                g_watch.on_items(p, 12);
+                g_taker.on_added(p, own);
+                const bool ours = own && p.size() >= 5 && get<uint32_t>(p, 1) == own;  // u8 | u32 owner
+                if (ours) trace_changed();
+                back = trace_values(p, 12, ours);
+            }
+            trace_line(back);
             break;
         }
         case kOpUpdateItemDataAck:
         case kOpMercenaryInventoryItemListAck: {
             Lock lock(g_mutex);
-            g_watch.on_items(p, get<uint16_t>(whole, 0) == kOpUpdateItemDataAck ? 6 : 13);
+            const bool update = get<uint16_t>(whole, 0) == kOpUpdateItemDataAck;
+            g_watch.on_items(p, update ? 6 : 13);
+            trace_values(p, update ? 6 : 13, false);
+            if (update) trace_changed();
             break;
         }
         case kOpRemoveItemToInventoryAck: {
             const uint32_t own = capture_own_player_key();
             Lock lock(g_mutex);
             g_watch.on_removed(p, own);
+            trace_changed();
             break;
         }
         case kOpDiscardItemAck:
         case kOpDiscardItemNak: {
             const uint32_t own = capture_own_player_key();
+            if (get<uint16_t>(whole, 0) == kOpDiscardItemNak && p.size() >= 8 && get<uint32_t>(p, 0) == own) {
+                trace_line(std::format("Trace gifts: the game refused a throw (error 0x{:08X})", get<uint32_t>(p, 4)));
+            }
             Lock lock(g_mutex);
             g_watch.on_answer(p, own, get<uint16_t>(whole, 0) == kOpDiscardItemAck);
             break;
@@ -360,6 +503,7 @@ void items_tick(bool in_world, uint32_t) {
     const uint32_t now = clock_ms();
     const bool can_create = in_world && !sniffer_world_loading();
     const bool pressed = key_pressed();
+    trace_save_writes();
     std::optional<ThrowWatch::Thrown> thrown;
     std::vector<Giver::Event> gives;
     std::vector<Taker::Event> takes;

@@ -11,6 +11,7 @@
 
 #include "common/clock.h"
 #include "common/enemy_load.h"
+#include "common/journal.h"
 #include "common/story_steps.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/offsets.h"
@@ -110,6 +111,56 @@ void ask(const story::Msg& m) {
     g_guest.not_sent(m);
 }
 
+// Trace quests: log only, on both PCs, with sharing on or off. Each game's journal (in full after a save is loaded,
+// then only what changes) and the requests that may move it. Capped, each list apart, so that a chatty one neither
+// fills the disk nor takes the others' lines. shortcut: the entry bytes are not understood; name them once two PCs'
+// logs are compared.
+constexpr size_t kJournalBytes = 512 * 1024;  // of each list, a session
+constexpr struct {
+    uint16_t op;
+    const char* name;
+} kJournalAsks[] = {{2535, "SetQuestDialogReq"}, {3118, "QuestDialogEndReq"}, {3042, "MissionTriggerInOutReq"},
+                    {2759, "AcquireKnowledgeReq"}};
+constexpr uint32_t kJournalAskLines = 100;  // of each. shortcut: silent past it; a missing request then proves nothing
+
+void trace_journal(uint16_t op, std::span<const uint8_t> p) {
+    static journal::Seen seen;  // this thread only, as all of these
+    static size_t written[std::size(journal::kLists)] = {};
+    static uint32_t asked[std::size(kJournalAsks)] = {};
+    if (op == kOpLogoutCharacterToFieldServerAck) seen.clear();
+    const auto say = [](const std::string& line) {
+        static bool told = false;
+        if (!std::exchange(told, true)) {
+            log::info("Trace quests: which messages move a quest on, and do both games hold the same journal? Entries "
+                      "are key:bytes (hex, trailing zeros cut), all of them after a load, then only changes.");
+        }
+        log::info("Trace quests: {}", line);
+    };
+    for (size_t i = 0; i < std::size(kJournalAsks); ++i) {
+        if (op != kJournalAsks[i].op || asked[i] >= kJournalAskLines) continue;
+        ++asked[i];
+        std::string hex;
+        for (size_t at = 0; at < p.size() && at < 16; ++at) hex += std::format("{:02X}", p[at]);
+        say(std::format("our request {} {} ({} B) {}", op, kJournalAsks[i].name, p.size(), hex));
+    }
+    for (size_t i = 0; i < std::size(journal::kLists); ++i) {
+        const journal::List& list = journal::kLists[i];
+        if (op != list.op || written[i] >= kJournalBytes) continue;
+        const auto lines = seen.changed(list, p);
+        if (!lines) {
+            static uint32_t odd = 0;
+            if (odd++ < 6) say(std::format("{} of {} B is not laid out as expected", list.name, p.size()));
+            continue;
+        }
+        for (const auto& l : *lines) {
+            if (written[i] >= kJournalBytes) break;
+            written[i] += l.size() + 80;
+            say(std::format("{} (part {}){}", list.name, p[0], l));
+            if (written[i] >= kJournalBytes) say(std::format("enough {} for this session, no more", list.name));
+        }
+    }
+}
+
 void observe(const uint8_t* packet, size_t size) {
     if (size < 5) return;
     uint16_t op;
@@ -118,6 +169,7 @@ void observe(const uint8_t* packet, size_t size) {
     static bool loading_save = true;
     static uint32_t loaded_ms = 0;
     if (op == kOpLogoutCharacterToFieldServerAck) loading_save = true;
+    trace_journal(op, {packet + 5, size - 5});
     if (op == kOpLoadingCompleteAck && std::exchange(loading_save, false)) loaded_ms = now_ms();
     const auto what = what_is(op);
     if (!what) return;
@@ -290,6 +342,11 @@ void story_tick(bool in_world, uint32_t) {
     std::vector<story::Msg> asks;
     std::vector<story::Note> notes;
     size_t running = 0, kept = 0;
+    // For the next log: which stages run here (key:state, -1: not seen yet), and does either pile grow? At most once
+    // a minute, on a change.
+    static uint32_t listed_ms = 0;
+    static std::string listed;
+    std::string listing;
     {
         const std::lock_guard lock(g_mutex);
         const uint32_t now = now_ms();
@@ -304,12 +361,25 @@ void story_tick(bool in_world, uint32_t) {
             notes.swap(g_host.notes);
         }
         running = g_stages.all.size(), kept = g_host.book.size();
+        if (last_ms - listed_ms >= 60000) {
+            listed_ms = last_ms;
+            listing = std::format("{} quest stages run in our game | {} steps of ours kept | {} of the host's wait here |",
+                                  running, kept, g_guest.queue.size());
+            // shortcut: the 32 that started last; more than that have not been seen at once.
+            for (size_t i = running - std::min<size_t>(running, 32); i < running; ++i) {
+                listing += std::format(" {}:{}", g_stages.all[i].key, static_cast<int32_t>(g_stages.all[i].state));
+            }
+        }
     }
     for (const auto& m : asks) ask(m);
     if (!g_started) {
         g_started = true;
         log::info("Quests: sharing starts as the {}: {} quest stages run in our game, {} steps of them are done",
                   guest ? "guest" : "host", running, kept);
+    }
+    if (!listing.empty() && listing != listed) {
+        listed = std::move(listing);
+        log::info("Quests: {}", listed);
     }
     if (g_far_shown && blocked != story::kTooFar) {
         g_far_shown = false;

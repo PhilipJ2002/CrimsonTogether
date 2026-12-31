@@ -154,6 +154,23 @@ inline Bytes plain_item(uint32_t key, int64_t count) {
     return b;
 }
 
+// Trace gifts: where `b` differs from `a` (same size), for the log: " +offset=b's bytes" in hex for each run.
+inline std::string differences(Span a, Span b) {
+    std::string s;
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        if (a[i] == b[i]) continue;
+        if (i == 0 || a[i - 1] == b[i - 1]) {
+            s += " +";
+            for (int shift = 8; shift >= 0; shift -= 4) s += kHex[(i >> shift) & 15];
+            s += '=';
+        }
+        s += kHex[b[i] >> 4];
+        s += kHex[b[i] & 15];
+    }
+    return s;
+}
+
 inline constexpr size_t kDiscardReqSize = 234;
 inline constexpr uint16_t kPopDestroyed = 0x2F, kPopToGround = 0x0A;  // why a thrown item left the bag
 inline constexpr uint8_t kLoadObject = 7;     // ActorLoadDataAck: an object, not somebody
@@ -169,6 +186,7 @@ public:
         uint16_t enchant = 0;
         int64_t count = 0;
         uint32_t object = 0;  // the actor on the ground; 0 = destroyed at once
+        uint64_t no = 0;      // the number of the item or stack it left; 0: not confirmed
         const char* problem = nullptr;  // why nothing can be offered
     };
 
@@ -217,6 +235,7 @@ public:
         if (!open_ || (age <= kAnswerMs && !(open_->reason && open_->answered))) return std::nullopt;
         Thrown t;
         t.count = open_->count;
+        t.no = open_->no;
         const auto kind = kinds_.find(open_->no);
         if (!open_->reason || !open_->answered) {
             t.problem = "our server did not confirm it";
@@ -261,6 +280,11 @@ private:
     std::unordered_map<uint64_t, Kind> kinds_;
     std::optional<Open> open_;
 };
+
+// Trace gifts: what became of a thrown item whose kind is known. No object is not yet "destroyed".
+inline const char* fate(const ThrowWatch::Thrown& t) {
+    return t.object ? "it lies on the ground" : t.problem ? t.problem : "destroyed by the throw";
+}
 
 // ------------------------------------------------------------- the two sides
 inline constexpr size_t kMaxOffers = 8, kMaxOut = 64;

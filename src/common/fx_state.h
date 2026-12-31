@@ -25,6 +25,15 @@ inline constexpr size_t kRopeSlot = 0x04, kRopeType = 0x05, kRopeClass = 0x09, k
 // Lost, these would leave something behind for good: a burning copy, an arrow in the air.
 constexpr bool must_arrive(uint16_t op) { return op == kOpRemoveProjectile || op == kOpElement; }
 
+// A buff's two server clocks moved by `shift`, theirs to ours; one that is not a time (0, "for ever") stays.
+inline void shift_buff_clocks(Bytes& b, int64_t shift, uint64_t now) {
+    constexpr uint64_t kDay = 86'400'000;
+    for (size_t at : kBuffClocks) {
+        const uint64_t t = get<uint64_t>(b, at) + static_cast<uint64_t>(shift);
+        if (t + kDay > now && t < now + kDay && get<uint64_t>(b, at)) put(b, at, t);
+    }
+}
+
 // The receiver's look at a buff of the other player (as their game sent it), made to name their copy `as` only.
 // `shift`: their server clock to ours; a time that is not one (0, "for ever") stays.
 inline std::optional<Bytes> clean_buff(std::span<const uint8_t> in, uint32_t as, int64_t shift, uint64_t now) {
@@ -38,11 +47,7 @@ inline std::optional<Bytes> clean_buff(std::span<const uint8_t> in, uint32_t as,
     for (size_t at : {size_t{0x18}, size_t{0x22}, size_t{0x21}}) {
         if (net::keys::is_actor_key(get<uint32_t>(b, at))) put(b, at, as);
     }
-    constexpr uint64_t kDay = 86'400'000;
-    for (size_t at : kBuffClocks) {
-        const uint64_t t = get<uint64_t>(b, at) + static_cast<uint64_t>(shift);
-        if (t + kDay > now && t < now + kDay && get<uint64_t>(b, at)) put(b, at, t);
-    }
+    shift_buff_clocks(b, shift, now);
     return b;
 }
 

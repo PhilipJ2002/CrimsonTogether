@@ -25,6 +25,13 @@ void test_pad() {
         got = pd::sony_report(l.pad, r);
         CHECK(got && !got->revive && got->used);
         r[l.buttons] = 0x08;
+        r[l.buttons + 1] = 0xC0;  // both stick clicks are the game's Focus, no mark
+        got = pd::sony_report(l.pad, r);
+        CHECK(got && !got->mark && got->used);
+        r[l.buttons + 1] = 0x10;  // Share / Create is
+        got = pd::sony_report(l.pad, r);
+        CHECK(got && got->mark && !got->revive);
+        r[l.buttons + 1] = 0;
         r[l.sticks] = 255;
         got = pd::sony_report(l.pad, r);
         CHECK(got && !got->revive && got->used);

@@ -101,6 +101,10 @@ void write_vec3(Writer& w, const Vec3& v) {
     w.f32(v.y);
     w.f32(v.z);
 }
+bool in_world(const Vec3& v) {
+    return std::fabs(v.x) <= kMaxWorldCoord && std::fabs(v.z) <= kMaxWorldCoord && std::fabs(v.y) <= kMaxWorldHeight;
+}
+
 Vec3 read_vec3(Reader& r) {
     Vec3 v;
     v.x = r.f32();
@@ -312,8 +316,7 @@ std::optional<Packet> decode(std::span<const uint8_t> bytes) {
             // Only what a real player can be: inside the world, a rotation,
             // a plausible health (security review B3).
             const float q2 = b.rot.x * b.rot.x + b.rot.y * b.rot.y + b.rot.z * b.rot.z + b.rot.w * b.rot.w;
-            if (std::fabs(b.pos.x) > kMaxWorldCoord || std::fabs(b.pos.z) > kMaxWorldCoord ||
-                std::fabs(b.pos.y) > kMaxWorldHeight || q2 < 0.5f || q2 > 1.5f || b.health < 0 ||
+            if (!in_world(b.pos) || q2 < 0.5f || q2 > 1.5f || b.health < 0 ||
                 b.health > 1e7f || b.health_max < 0 || b.health_max > 1e7f) {
                 return std::nullopt;
             }
@@ -413,7 +416,7 @@ std::optional<SpawnInfo> decode_spawn(std::span<const uint8_t> bytes) {
     info.horse = r.bytes(nh);
     // Loads carry a Transform 154 bytes before their end; anything shorter is not one.
     if (!r.ok() || !r.at_end() || info.user.size() < 256 || info.body.size() < 256 ||
-        (!info.horse.empty() && info.horse.size() < 256)) {
+        (!info.horse.empty() && info.horse.size() < 256) || !in_world(info.pos) || !in_world(info.horse_pos)) {
         return std::nullopt;
     }
     return info;
@@ -440,9 +443,7 @@ std::optional<PetInfo> decode_pet(std::span<const uint8_t> bytes) {
     const uint32_t n = r.u32();
     if (n > 0xFFFF) return std::nullopt;
     info.load = r.bytes(n);
-    if (!r.ok() || !r.at_end() || (!info.load.empty() && info.load.size() < 256) ||
-        std::fabs(info.pos.x) > kMaxWorldCoord || std::fabs(info.pos.z) > kMaxWorldCoord ||
-        std::fabs(info.pos.y) > kMaxWorldHeight) {
+    if (!r.ok() || !r.at_end() || (!info.load.empty() && info.load.size() < 256) || !in_world(info.pos)) {
         return std::nullopt;
     }
     return info;

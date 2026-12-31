@@ -110,6 +110,7 @@ bool suppress_own_stays(uint32_t copy, std::span<const uint8_t> load);
 // Any thread.
 bool suppress_zone_on();               // hiding our natives right now (not in a dry run)
 bool suppress_is_hidden(uint32_t key);  // one of our natives held out of the client
+size_t suppress_hidden_count();         // how many of them there are
 std::string suppress_hud_text();        // a line for the overlay ("" = none)
 
 // Our own enemy that a copy of the host's stands in for (the same spawn): hidden while that copy
@@ -120,5 +121,9 @@ struct HiddenTwin {
     bool from_stage = false;  // a quest stage's, not one of the open world
 };
 std::optional<HiddenTwin> suppress_twin_of(uint32_t copy);
+// One of ours with this spawn is in the game now (it then holds the spawn's schedule slot).
+bool suppress_own_loaded(uint64_t identity);
+// The running stage that our load of this spawn names (enemy_load::stage_number), in the game or hidden. 0: none.
+uint32_t suppress_own_stage(uint64_t identity);
 
 }  // namespace cdmp::net

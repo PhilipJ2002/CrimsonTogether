@@ -52,6 +52,18 @@ inline bool alone(std::span<const uint8_t> load) {
     return tail && !tail->parent && tail->children.empty();
 }
 
+// For the logs: why somebody who is no enemy gets no copy of its own accord. nullptr: it may get one, or it is an
+// enemy.
+inline const char* why_not(std::span<const uint8_t> load) {
+    const auto h = enemy_load::read_head(load);
+    if (!h || h->type != 3 || enemy_load::is_table_hostile_faction(h->faction)) return nullptr;
+    if (h->owner != 0) return "it has an owner";
+    if (!is_civilian(h->faction)) return "its faction is newer than the mod's tables";
+    if (enemy_load::is_excluded_variant(h->variant)) return "a boss or unique";
+    if (!spawn_of(load)) return "no readable place or ties, or it carries something of its own (hierarchy)";
+    return alone(load) ? nullptr : "one of a group";
+}
+
 // The same one by its schedule or sequence and its looks, wherever it walked (123 of 514 people stood over 10 m apart
 // in the two worlds, 31 Dec). Says who it is only while each world has just one like it.
 inline bool kin(const enemy_twin::Spawn& a, const enemy_twin::Spawn& b) {
@@ -105,6 +117,8 @@ inline std::optional<List> decode(std::span<const uint8_t> b) {
 
 // When one of ours that the host does not have goes: not at once, for the host's game may not have loaded that spot
 // yet (31 Dec: 19 s in a camp). A copy standing right beside says it has.
+// shortcut: one only in our world that we ride past is within kNearM for some 12 s, so it stays. Hiding it sooner
+// needs a way to tell it from a quest's person with no readable origin (the "went by" lines).
 inline constexpr uint64_t kAloneMs = 45000, kAloneBesideMs = 5000;
 inline constexpr float kBesideM = 20.0f;
 inline bool left_over_goes(uint64_t alone_ms, float nearest_copy_m) {

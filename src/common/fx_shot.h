@@ -49,9 +49,17 @@ inline constexpr Shape kShapes[] = {
     {255, 9, false, 0, {{0xBB, 0xFF}}},
 };
 
+// A collision (loot_request.h): a hit with nothing to see, such as the mod's default finishing hit. Not a shot to show.
+inline bool is_collision(std::span<const uint8_t> b) {
+    return b.size() >= kShotInfo + 4 &&
+           (get<uint32_t>(b, 0x6E) == loot::kProjectile || get<uint32_t>(b, kShotInfo) == loot::kProjectile);
+}
+
+// A number, and not far outside the world: what goes on into the game's physics.
+// shortcut: no captured shot was looked at for a larger "none" value; one would log "not a form we know".
 inline bool finite_floats(std::span<const uint8_t> b, size_t from, size_t to) {
     for (; from + 4 <= to; from += 4) {
-        if (!std::isfinite(get<float>(b, from))) return false;
+        if (!(std::fabs(get<float>(b, from)) <= 1e7f)) return false;  // false for NaN too
     }
     return true;
 }
@@ -80,7 +88,7 @@ inline std::optional<Bytes> clean_shot(uint16_t op, std::span<const uint8_t> in,
         return k.size == b.size() && k.arrow == arrow && (arrow || k.shape == b[kShotShape]);
     });
     if (s == std::end(kShapes) || get<uint32_t>(b, 0) != owner || get<uint32_t>(b, kShotOwner) != owner ||
-        get<uint32_t>(b, 0x6E) == loot::kProjectile || get<uint32_t>(b, kShotInfo) == loot::kProjectile ||  // the mod's
+        is_collision(b) ||
         !finite_floats(b, 0x21, 0x2D) || !finite_floats(b, 0x35, 0x6D)) {
         return std::nullopt;
     }

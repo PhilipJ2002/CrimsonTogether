@@ -39,7 +39,10 @@ void hits_set_enabled(bool on);
 // [coop] player_hit_lethal: a blow that takes all our HP kills us (a normal
 // death); otherwise we stay at 1 HP.
 void hits_set_react(bool on, bool lethal);
-// Our player's HP x1000 from its last VaryHPAck (-1 unknown).
+// Network thread, all the time: the HP our game shows for the actor we control. It stands in until our server
+// has told ours (OurHp::seen).
+void hits_note_own_hp(uint32_t actor, float hp, float max);
+// Our player's HP x1000: from its last VaryHPAck, else as noted above (-1 unknown).
 int64_t hits_own_hp();
 // Duels (minigames.h): our max HP (x1000, 0 = unknown), a change of our own HP through the generic
 // stat path (x1000; a loss leaves at least 1 HP), and the duel flag (enemy blows are never lethal during one).

@@ -58,9 +58,6 @@ constexpr float kMaxHitDistance = 100.0f;
 // The hit buffs and their restriction keys seen on real blows (CC_Push...,
 // pieza4-tambaleo.md §4.1, pendiente-reaccion-muerte-invitado.md §1.2): any
 // other buff or restriction from the other side is not applied to us.
-constexpr uint32_t kHitBuffs[] = {7, 1104, 1105, 1106, 1107, 1109, 1112, 1120, 10159, 12031, 15033, 60008};
-constexpr uint32_t kHitRestrictions[] = {0x79156D1B, 0x67AE8750, 0xF931B81A, 0xFFCFA077,
-                                         0x58B15AA0, 0xE55D252F, 0x5A6EBE95, 0x38121DC3};
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_react{false};   // [coop] player_hit_react
@@ -180,6 +177,13 @@ float distance_between(uint32_t a, uint32_t b) {
 
 void apply_hit_on_us(const proto::GameEvent& ev);
 
+// shortcut: only the character of our load; while the game has us play another one, only the server's word counts.
+void hits_note_own_hp(uint32_t actor, float hp, float max) {
+    if (!actor || actor != capture_own_player_key()) return;  // the game shows us another character's
+    std::lock_guard lock(g_mutex);
+    g_us.seen(std::llround(hp * 1000.0), std::llround(max * 1000.0), now_ms());
+}
+
 int64_t hits_own_hp() {
     std::lock_guard lock(g_mutex);
     return g_us.hp;
@@ -231,10 +235,8 @@ void hits_observe_c2s(const uint8_t* packet, size_t size) {
     uint16_t op;
     std::memcpy(&op, packet, 2);
     if (op == kOpGameLoadingStartReq) {
-        // A save loaded from the death screen: nothing tells us that we are alive again. A respawn does, right after.
         std::lock_guard lock(g_mutex);
-        if (g_us.hp == 0) g_us.hp = -1;
-        g_us.died = false;
+        g_us.loading();
     }
     if (op != kOpDoFrameEventReq) return;
     const uint8_t* p = packet + 5;
@@ -558,12 +560,14 @@ void apply_hit_on_us(const proto::GameEvent& ev) {
     std::memcpy(&caught, ev.payload.data() + kPlayerHitReach, 4);
     int64_t max = 0, hp = -1;
     uint64_t server_ms = 0, now = 0;
+    bool from_game = false;
     {
         std::lock_guard lock(g_mutex);
         now = now_ms();  // after the lock: never before a time the writer thread noted
         if (g_us.corpse(now)) return;  // dead here: a blow on our corpse over there
         max = g_us.max;
         hp = g_us.hp;
+        from_game = g_us.from_game;
         if (g_server_ms) server_ms = g_server_ms + (now - g_server_ms_at);
     }
     // Only with our HP known (nothing else bounds the blow, and at 0 HP the
@@ -617,9 +621,12 @@ void apply_hit_on_us(const proto::GameEvent& ev) {
     bool ok = !blow.damage || hits_vary_own_hp(-blow.damage);
     if (blow.lethal) ok = die_by_collision(own) && ok;
     if (g_hits_applied++ < 50 || blow.lethal) {
-        log::info("Co-op: the other player's enemy hit us (attack 0x{:08X}): -{:.1f} hp{}{}{}", hash,
+        log::info("Co-op: the other player's enemy hit us (attack 0x{:08X}): -{:.1f} hp{}{}{}{}", hash,
                   blow.damage / 1000.0, blow.lethal ? ", LETHAL" : "", ok ? "" : " (NOT applied)",
-                  reacted ? ((ev.payload[kPlayerHitHead] & kStaggers) ? ", stagger" : ", hit reaction") : "");
+                  reacted ? ((ev.payload[kPlayerHitHead] & kStaggers) ? ", stagger" : ", hit reaction") : "",
+                  from_game ? std::format(" | our HP as our game has it, {:.1f}/{:.1f}: our server has not said it",
+                                          hp / 1000.0, max / 1000.0)
+                            : std::string());
     }
 }
 

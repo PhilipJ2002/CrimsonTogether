@@ -5,6 +5,7 @@
 #include <cmath>
 #include <format>
 
+#include "common/move_parent.h"
 #include "mod/game/offsets.h"
 #include "mod/game/safe_memory.h"
 
@@ -27,6 +28,18 @@ constexpr uint32_t kTransformSync_Position = 0xB4;   // vec3, local to the secto
 constexpr uint32_t kTransformSync_Sector = 0xC0;     // i16 x, i16 z (1000 m sectors)
 constexpr uint32_t kTransformSync_Rotation = 0xA4;   // quaternion (caballo-coop.md §5)
 constexpr float kSectorSize = 1000.0f;
+
+// The game's own copy of where we are, if `key` is our character; nullopt for anyone else, or if it has none.
+std::optional<proto::Vec3> own_place(uint32_t key) {
+    const auto world = read_ptr(off::kImageBase + off::kWorldSystemSlot);
+    const auto manager = world ? read_ptr(*world + off::kWorldSystem_ActorManager) : std::nullopt;
+    const auto us = manager ? read_ptr(*manager + off::kActorManager_ControlledActor) : std::nullopt;
+    if (!us || read<uint32_t>(*us + off::kActor_Key) != key) return std::nullopt;
+    const auto p = read<proto::Vec3>(off::kImageBase + off::kStaticPlayerPos);
+    if (!p || !std::isfinite(p->x) || !std::isfinite(p->y) || !std::isfinite(p->z)) return std::nullopt;
+    if (move_parent::is_seat(&p->x)) return std::nullopt;
+    return *p;
+}
 
 }  // namespace
 
@@ -83,7 +96,13 @@ std::optional<proto::Vec3> actor_world_position(uint32_t key) {
         return std::nullopt;
     }
     if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return std::nullopt;
-    return proto::Vec3{p[0] + sector[0] * kSectorSize, p[1], p[2] + sector[1] * kSectorSize};
+    const proto::Vec3 at{p[0] + sector[0] * kSectorSize, p[1], p[2] + sector[1] * kSectorSize};
+    // While we ride, ours is the seat: every distance from us came out as ~11 km, and no copy loaded.
+    // shortcut: ours only; another rider still reads as its seat, fix when something needs where a mounted NPC is.
+    if (move_parent::is_seat(&at.x)) {
+        if (const auto ours = own_place(key)) return ours;
+    }
+    return at;
 }
 
 
@@ -119,11 +138,23 @@ std::string transform_sync_diag(uint32_t key) {
                        tick ? static_cast<int64_t>(*tick) : -1, prev ? static_cast<int64_t>(*prev) : -1, docked, caught);
 }
 
+constexpr uint32_t kComponents_Control = 0x40;  // ClientCharacterControlActorComponent
+constexpr uint32_t kControl_Move = 0xC8;        // mc
+constexpr uint32_t kMc_Method = 0xF0;
+
+std::optional<uint8_t> actor_move_method(uint32_t key) {
+    auto actor = find_actor(key);
+    if (!actor) return std::nullopt;
+    auto components = read_ptr(*actor + off::kActor_ComponentTable);
+    if (!components) return std::nullopt;
+    auto cc = read_ptr(*components + kComponents_Control);
+    if (!cc) return std::nullopt;
+    auto mc = read_ptr(*cc + kControl_Move);
+    return mc ? read<uint8_t>(*mc + kMc_Method) : std::nullopt;
+}
+
 std::string interp_diag(uint32_t key) {
-    constexpr uint32_t kComponents_Control = 0x40;  // ClientCharacterControlActorComponent
     constexpr uint32_t kControl_Flags = 0x60;       // [CC+0x60]+0x10: bit 0 ignore net, 1 mode 3, 2 local
-    constexpr uint32_t kControl_Move = 0xC8;        // mc
-    constexpr uint32_t kMc_Method = 0xF0;
     constexpr uint32_t kMc_PosBuffer = 0x3D0;
     constexpr uint32_t kBuf_Done = 0x00, kBuf_Array = 0x08, kBuf_Count = 0x10, kBuf_Cap = 0x14, kBuf_Last = 0x18;
     constexpr uint32_t kSampleSize = 0xA0, kSample_Ts = 0x98;

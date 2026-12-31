@@ -37,6 +37,11 @@ void test_fx_shots() {
         CHECK(fx::clean_shot(fx::kOpCreateProjectile, b, kOwn, kCopy));
         b[fx::kShotShape] = 3;
         CHECK(!fx::clean_shot(fx::kOpCreateProjectile, b, kOwn, kCopy));
+        // The mod's default finishing hit comes in the same form, told apart by what it is: never shown.
+        b[fx::kShotShape] = 2;
+        CHECK(!fx::is_collision(b) && !fx::is_collision({}));
+        fx::put(b, 0x6E, cdmp::loot::kProjectile);
+        CHECK(fx::is_collision(b) && !fx::clean_shot(fx::kOpCreateProjectile, b, kOwn, kCopy));
     }
     {
         fx::Bytes b(fx::kGoneSize);

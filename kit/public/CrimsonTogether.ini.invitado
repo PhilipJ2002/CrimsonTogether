@@ -1,4 +1,4 @@
-; Crimson Together 0.6.3 - cooperativo / co-op - INVITADO / GUEST
+; Crimson Together 0.6.4 - cooperativo / co-op - INVITADO / GUEST
 ; Cada comentario va en espanol y despues en ingles. / Each comment is in Spanish, then in English.
 [general]
 ; Tu nombre (lo ve el otro jugador)
@@ -65,6 +65,15 @@ save_backup=1
 ; 1 = share quests and boss fights. Works only if you BOTH turn it on, and only once both save folders
 ; were copied (as above): the other player's progress goes into your save too.
 share_story=0
+; JEFES DE MISION (NUEVO, SIN PROBAR en el juego, APAGADO). Solo cuenta con share_story. Con 1, si los dos peleais
+; contra el mismo jefe de la misma escena, lo que uno le quita se le quita tambien al del otro, y al caer uno se
+; termina el otro. Puede saltarse una fase en la que el jefe es inmune y atascar la mision: guarda antes.
+; 0 = cada uno el suyo.
+; STORY BOSSES (NEW, NOT TRIED in the game, OFF). Counts only with share_story. With 1, when you both fight the same
+; boss of the same scene, what one takes off it comes off the other's too, and when one falls the other's is
+; finished. It can skip a phase in which the boss cannot be hurt and stall the quest: save first.
+; 0 = each their own. With the launcher, put share_bosses=1 under [coop] in CrimsonTogether.user.ini on both PCs to try it.
+share_bosses=0
 ; Desplazamiento lateral del otro jugador en metros (0 = posicion exacta)
 ; Sideways offset of the other player in metres (0 = exact position)
 offset_m=0
@@ -79,6 +88,14 @@ horse=1
 ; The other player's pet. NEVER tried in the game. To try it (save first): you both turn on "Your friend's pet"
 ; under Co-op settings in the launcher. It writes this key from that switch; CrimsonTogether.user.ini does not change it.
 show_pet=0
+; POSES (NUEVO, SIN PROBAR en el juego; guarda antes): la gente y los enemigos del anfitrion que estan sentados o
+; trabajando lo estan tambien en tu pantalla, si tu juego ha cargado a esa misma persona: la tuya se va primero y
+; la copia toma su sitio (tambien con gente de una mision). Puede fallar el juego. Solo el invitado: copy_poses=1
+; aqui o en CrimsonTogether.user.ini.
+; NEVER tried in the game (save first): the host's people and enemies who sit or work do so on your screen too, where
+; your game has loaded that one itself: yours goes first and the copy takes its place, a quest's people included.
+; The game may crash. Guest only: copy_poses=1 here or in CrimsonTogether.user.ini.
+copy_poses=0
 ; Dano "espejo" antiguo: apagado, ahora los enemigos se comparten (ver abajo)
 ; Old "mirror" damage: off, enemies are shared now (see below)
 damage=0
@@ -97,6 +114,11 @@ enemies_target_copy=0
 ; Your blows to the copies of the host's enemies reach the host's enemies
 guest_hits=1
 guest_hit_stagger=1
+; DERRIBOS (NUEVO, SIN PROBAR en el juego): la copia de un enemigo del anfitrion recibe tambien el buff de
+; golpe (tambaleo, derribo, tiron), que antes no le llegaba. 0 = apagado. Con el lanzador: CrimsonTogether.user.ini.
+; KNOCKS (NEW, NOT TRIED in the game): a copy of the host's enemy also gets the hit buff (stagger,
+; knock-down, pull), which did not reach it before. 0 = off. With the launcher: CrimsonTogether.user.ini.
+relay_knocks=0
 ; Botin y experiencia de los enemigos del anfitrion que ayudas a matar (experimental). 0 = apagado.
 ; Loot and experience from the host's enemies you help kill (experimental). 0 = off.
 guest_loot=1
@@ -144,6 +166,11 @@ suppress_restore=1
 suppress_wait_fight_s=60
 ; 1 = tambien eventos de nodo y de faccion / 1 = node and faction events too
 suppress_node_events=0
+; 1 = los subtitulos de las conversaciones del otro se ven tambien en tu pantalla, y los tuyos en la suya
+; (0 = ni se envian ni se ven). Con el launcher, ponlo en CrimsonTogether.user.ini: el launcher reescribe este archivo.
+; 1 = the subtitles of each other's conversations are shown on screen too (0 = neither sent nor shown).
+; With the launcher, put it in CrimsonTogether.user.ini: the launcher rewrites this file.
+share_subtitles=1
 
 [voice]
 ; Chat de voz: tu amigo te oye solo mientras mantienes pulsada la tecla. 0 = apagado.

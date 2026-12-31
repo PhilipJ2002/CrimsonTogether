@@ -69,6 +69,8 @@ inline constexpr uint32_t kActor_ComponentTable = 0x68;
 // Component table
 inline constexpr uint32_t kComponents_Status = 0x20;
 inline constexpr uint32_t kComponents_CharacterControl = 0x40;
+// ...and its action restriction slot. A knock buff's step reads it unchecked (exe+0x23BA6B0, 1.0.0.4090).
+inline constexpr uint32_t kControl_RestrictionSlot = 0xB0;
 // ClientCharacterControlActorComponent -> physics object
 inline constexpr uint32_t kControl_Inner = 0x140;
 // 3732: 0x2D0 (was 0x2C0 in 3460), from a tester's "physics object found at" line.
@@ -219,6 +221,14 @@ inline constexpr uintptr_t kMinimapIconDecide = 0xB8D9E0;
 // the frame's dt function multiplies the world's dt by it (2976: 0x35CD990, Together's research).
 inline constexpr uintptr_t kUiTimeScale = 0x3AA4FD0;
 inline constexpr uint8_t kUiTimeScaleHead[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48};
+// Subtitles (subtitle_share.h; read in the 4090 image, never run): UIGamePlayControlRootSubtitle keeps the lines
+// waiting at [this+0x158] (0x38 B each, u32 count at +0x160). Its update (0xF9DB80) takes the first one with this
+// function (rcx control, rdx line), which makes the view "DialogSubtitle". Line +0 and +8 are the game's strings,
+// copied into the view: a pointer to {char* UTF-8, i32 length or -1, ..., refcount at +0x10}.
+inline constexpr uintptr_t kShowSubtitle = 0xF9E9F0;
+inline constexpr uint8_t kShowSubtitleHead[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55,
+                                                0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xAC, 0x24, 0xF0, 0xFC, 0xFF, 0xFF};
+inline constexpr uintptr_t kVtSubtitleControl = 0x5C4EAD0;
 // The death scene (menu_pause.h; read in 4090, nothing here comes from an older build). A death of our own player
 // starts the client-only stage "Dead" and switches the UI phase GameOver on (0x99332A0); only the screen itself
 // switches it off again (0xA0F8560). The lowest phase that is on is shown: GameOver 1, menu 14, HUD 17.
@@ -405,6 +415,18 @@ inline constexpr uint8_t kCopyMotionStepHead[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 
 // idle action. Skipped for our copies while that layer plays nothing.
 inline constexpr uintptr_t kLayerStart = 0xBFCB00;
 inline constexpr uint8_t kLayerStartHead[] = {0x48, 0x8B, 0xC4, 0x44, 0x88, 0x48, 0x20, 0x44, 0x88, 0x40, 0x18, 0x55, 0x53, 0x56, 0x57, 0x41};
+// The caller of those two starts, 0x9CEC00 (rsi = CC), goes on to work on layer 0 [CC+0x88]: its current action
+// +0x10 (0xBFD965, 0xBFDEDB) and its playback +0x18 (0x9CF0B8, read at +0x28), with no check. Guest 31-12
+// 13:06, 0.6.3: the layer update had just met an empty action record (kLayerRecordSite: layer+0x18 left null),
+// the start was left out (kLayerStart), then "Fault exe+0x9CF0B8 reading 0x28" on a townsperson's copy; the
+// game crashed. These reads do not look at the new-action flags (kLayerFlagsRead), so a mid hook at
+// kLayerTailSite (before the first of these) jumps to the function's own tail while layer 0 plays nothing
+// (mod/game/layer_guard.h).
+// shortcut: no fault-time fallback as for the record and play guards; add one if another mod patches here.
+inline constexpr uintptr_t kLayerTailSite = 0x9CF08C;
+inline constexpr uint8_t kLayerTailSiteHead[] = {0x4C, 0x8B, 0xAE, 0x88, 0x00, 0x00, 0x00, 0x4D, 0x8D, 0x75, 0x18, 0x4C, 0x89, 0x74, 0x24, 0x20};
+inline constexpr uintptr_t kLayerTailResume = 0x9CF253;
+inline constexpr uint8_t kLayerTailResumeHead[] = {0x44, 0x0F, 0xB6, 0x45, 0x6F, 0x41, 0x0F, 0xB6, 0xD7, 0x48, 0x8B, 0x8E, 0xB8, 0x00, 0x00, 0x00};
 // Third member of that family: bool 0x9F20F0 (rcx = X, actor = [[X+0x60]+8]) reads
 // CC = [[actor+0x68]+0x40], layer [CC+0x88+8*byte [[CC+0x30]+0x1B]], its current action
 // [layer+0x10] and then [current+0xDC] with no null check (tester 2026-12-03 23:10:17:
@@ -424,6 +446,23 @@ inline constexpr uintptr_t kLayerRecordSite = 0x26900B4;
 inline constexpr uint8_t kLayerRecordSiteHead[] = {0x48, 0x8B, 0x44, 0x24, 0x48, 0x49, 0x89, 0x46, 0x18, 0x48, 0x8B, 0x44, 0x24, 0x48, 0x48, 0x8B, 0x48, 0x28, 0x0F, 0xB7, 0x41, 0x66, 0x66, 0x41, 0x89, 0x46, 0x38};
 inline constexpr uint32_t kLayerRecordHookAt = 0x09;   // mov rax, [rsp+0x48] (5 bytes)
 inline constexpr uint32_t kLayerRecordResume = 0x1B;   // imul rdx, r12, 0x78
+// The update works through one new-action flag byte per layer (its second argument, [rsp+0x4D8] there; r12 = the
+// layer) and skips a layer with 0 (0x268F8C9). The record guard also zeroes the byte of the layer it left empty:
+// with it set, what runs after the update reads that layer's missing playback with no check (0x9ECA32 in
+// 0x9EC710, 0xC1C282 / 0xC1C244 in 0xC1C0B0).
+inline constexpr uintptr_t kLayerFlagsRead = 0x268F8C9;
+inline constexpr uint8_t kLayerFlagsReadHead[] = {0x48, 0x8B, 0x84, 0x24, 0xD8, 0x04, 0x00, 0x00, 0x41, 0x80, 0x3C, 0x04, 0x00};
+inline constexpr uint32_t kLayerFlagsSlot = 0x4D8;
+// Every path of that update that picks the record meets here with it in [rsp+0x48] and nothing of the layer written
+// yet. A null one must not be installed: past the guard above the game still faults on it, at once if that layer is
+// the current one (0x2291F4E, from 0x269061A) or later (0x2694F26 on an empty lower layer). A mid hook takes the
+// layer out of this update instead: flag 0, r13 = the current layer's number again, on to the next (kLayerPickSkip).
+// No jump in the function lands inside the 8 bytes the hook takes.
+inline constexpr uintptr_t kLayerRecordPick = 0x268FD03;
+inline constexpr uint8_t kLayerRecordPickHead[] = {0x49, 0x8B, 0x47, 0x08, 0x48, 0x8D, 0x50, 0x08, 0x48, 0x85, 0xC0, 0xBF, 0x00, 0x00, 0x00, 0x00, 0x48, 0x0F, 0x44, 0xD7, 0x41, 0xB0, 0x01, 0x48, 0x8B, 0x12, 0x48, 0x8D, 0x8C, 0x24, 0x90, 0x00, 0x00, 0x00, 0xE8, 0x16, 0x6D, 0xD6, 0xFD, 0x90, 0x49, 0x8B, 0x47, 0x30, 0x0F, 0xB6, 0x8C, 0x24, 0xD0, 0x04, 0x00, 0x00, 0x88, 0x48, 0x1B};
+inline constexpr uintptr_t kLayerPickSkip = 0x269068D;  // the loop's step to the next layer (reloads r8)
+inline constexpr uint8_t kLayerPickSkipHead[] = {0x4C, 0x8B, 0x84, 0x24, 0xE8, 0x04, 0x00, 0x00, 0x48, 0x8B, 0x44, 0x24, 0x68, 0x48, 0xFF, 0xC0};
+inline constexpr uint32_t kLayerCurrentSlot = 0x4D0;    // u8
 // Fifth, same function: [CC+0x88+8*[[CC+0x30]+0x1B]] (the current layer), its playing
 // action +0x18, read at +0x28 then +0x7E with no check (a player 2026-12-04 21:06:18 and
 // 21:13:38, 0.5.10: "Fault exe+0x266FE24 reading 0x28", rcx 0, just after enemy copies

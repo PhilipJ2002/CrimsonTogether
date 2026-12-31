@@ -261,7 +261,7 @@ internal static class ModelTests
         check(friend.Join(RoomCode.New() + " 26.1.2.3") && friend.Settings is { FriendName: "", FriendHasCode: false }, "model: another code forgets who was behind the old one");
         friend.Host();
         check(!friend.UseToughness("9\r\nshare_story=1") && friend.UseToughness("2") && friend.Settings.EnemyHpScale == "2", "model: only a toughness we offer is taken");
-        check(friend.Info(false) is { Name: "Rowan", LauncherVersion: "0.6.3", ShareStory: false, EnemyHpScale: "2", Voice: true, Ready: false, PingMs: null } info
+        check(friend.Info(false) is { Name: "Rowan", LauncherVersion: "0.6.4", ShareStory: false, EnemyHpScale: "2", Voice: true, Ready: false, PingMs: null } info
               && info.ModVersion == Mod.EmbeddedVersion()!.ToString() && info.ModId.Length == 16
               && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Mod.Payload("payload.CrimsonTogether.asi"))).StartsWith(info.ModId, StringComparison.OrdinalIgnoreCase), "model: what the friend's launcher is told");
 

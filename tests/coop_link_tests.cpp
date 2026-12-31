@@ -162,6 +162,8 @@ void items_on_message(const Bytes& b, uint32_t) {
     if (g_run) return run_message(g_item, b, "items in order from 0");
     call("item " + hex(b)); }
 void pairs_on_message(const Bytes& b, uint32_t) { call("pair " + hex(b)); }
+std::optional<Bytes> subtitles_take_outgoing() { return std::nullopt; }
+std::optional<std::string> subtitles_on_message(const Bytes&, uint32_t, const std::string&) { return std::nullopt; }
 void story_reset() {
     g_story.reset(), g_story_out.clear();
     if (g_run) return run_check(story_role() == StoryRole::Off, "reset with the role on");
@@ -187,6 +189,7 @@ void enemy_on_twin(const Bytes& b) {
     if (g_run) return run_check(g_copies.count(copy_at(b, 0)) != 0, "a twin before its enemy");
     call("enemy_twin " + hex(b)); }
 void enemy_on_people(const Bytes& b) { if (!g_run) call("enemy_people " + hex(b)); }
+void enemy_on_pose(const Bytes& b) { if (!g_run) call("enemy_pose " + hex(b)); }
 void enemy_on_remove(const Bytes& b) {
     if (g_run) return void(g_copies.erase(copy_at(b, 0)));
     call("enemy_remove " + hex(b)); }
@@ -213,6 +216,10 @@ std::optional<proto::EnemyZoneMsg> suppress_tick(const ZoneInput& in) { g_zone_l
 void suppress_on_answer(const proto::EnemyZoneMsg&) {}
 std::optional<proto::EnemyZoneMsg> suppress_stop(bool) { return std::nullopt; }
 bool suppress_zone_on() { return false; }
+size_t suppress_hidden_count() { return 0; }
+std::string suppress_hud_text() { return {}; }
+std::vector<std::string> enemy_mark_lines() { return {"copies: none"}; }
+bool capture_own_mounted() { return false; }
 // hits, capture, time
 int64_t hits_own_hp() { return g_hp; }
 int64_t hits_own_hp_max() { return 0; }
@@ -377,6 +384,65 @@ struct World {
     }
     void they_send(RelKind k, Bytes b) { them->send_reliable(k, b, now); }
 };
+
+// Every kind of message and event, of any length and content, from the other player through the real CoopLink, both
+// roles, sharing: nothing crashes (-DCDMP_ASAN=ON: nothing is read past its end), and the link still works after.
+static void junk_from_them(ClientSession::Role role) {
+    uint32_t seed = 0x9E3779B9;
+    const auto roll = [&](uint32_t below) {
+        seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+        return seed % below;
+    };
+    g_backup = SaveBackupState::Done;
+    World w(role, "Friend", true);
+    net::coop_set_ready();
+    w.run(200);
+    w.they_send(RelKind::Share, {3});
+    w.run(200);
+    proto::SpawnInfo info;
+    info.pos = {100, 200, 300}, info.user = Bytes(300, 1), info.body = Bytes(300, 2);
+    const std::vector<Bytes> seeds = {
+        proto::encode_spawn(info),
+        quick_chat::encode({quick_chat::Kind::Ping, 0, {1, 2, 3}}),
+        revive::encode({revive::Type::Down, 1}),
+        minigames::encode({minigames::Type::DuelStart, 0, 1, 0, 0.0f}),
+        PlayerPlace::encode({100, false}),
+        proto::encode_enemy_zone({proto::EnemyZoneMsg::kOn, 1, 150.0f, {}}),
+        Bytes{3},
+    };
+    const auto junk = [&](size_t max) {
+        Bytes b;
+        if (roll(2)) {
+            b = seeds[roll(static_cast<uint32_t>(seeds.size()))];
+            for (uint32_t k = roll(4); k; --k) b[roll(static_cast<uint32_t>(b.size()))] = static_cast<uint8_t>(roll(256));
+            if (roll(4) == 0) b.resize(roll(static_cast<uint32_t>(b.size() + 8)));
+        } else {
+            b.resize(roll(roll(20) ? 48 : static_cast<uint32_t>(max)));
+            for (auto& c : b) c = static_cast<uint8_t>(roll(256));
+        }
+        return b;
+    };
+    bool placed = true;
+    for (int i = 0; i < 1500; ++i) {
+        for (int n = 0; n < 4; ++n) {
+            w.they_send(static_cast<RelKind>(1 + roll(proto::kMaxRelKind + 2)), junk(4000));
+            proto::GameEvent ev{static_cast<proto::EventKind>(1 + roll(proto::kMaxEventKind + 2)), junk(proto::kMaxEventPayload)};
+            if (ev.payload.size() > proto::kMaxEventPayload) ev.payload.resize(proto::kMaxEventPayload);
+            w.them->send_event(std::move(ev), w.now);
+        }
+        w.run(100, 100);
+        placed &= std::fabs(g_spawn_x) <= proto::kMaxWorldCoord;
+        if (roll(100) == 0) w.they_send(RelKind::Share, {3});
+    }
+    expect(placed, "their character is never put outside the world");
+    expect(count("puppet_spawn") > 0 && starting("item ") > 0, "and some of it gets as far as the modules");
+    w.run(20000);
+    expect(w.us.state() == ClientSession::State::Connected, "still connected");
+    g_chat.clear();
+    w.they_send(RelKind::Chat, quick_chat::encode({quick_chat::Kind::Message, 0, {}}));
+    w.run(200);
+    expect(!g_chat.empty(), "and a real message still arrives");
+}
 
 // Both roles against a friend with the same gate, over a link that loses, doubles, delays and reorders,
 // with cuts, restarts on both sides, other friends, loading screens, and backups that end late or fail.
@@ -1147,6 +1213,28 @@ int main(int argc, char** argv) {
         expect(!g_duel, "none begins while we are apart");
         g_area = 0;
     }
+    std::printf("20. a log mark: theirs shows here, ours reaches them with the next number\n");
+    {
+        World w(Guest, "Host", false);
+        w.run(200);
+        g_chat.clear();
+        w.they_send(RelKind::Chat, log_mark::encode({4, 3600000}));
+        w.run(200);
+        expect(g_chat == std::vector<std::string>{"Host made mark 4"}, "theirs: told on screen");
+        g_chat.clear();
+        w.link->make_mark(w.now);
+        w.run(200);
+        std::vector<uint32_t> numbers;
+        for (auto& m : w.got) {
+            if (m.kind != RelKind::Chat) continue;
+            if (const auto mark = log_mark::decode(m.bytes)) numbers.push_back(mark->number);
+        }
+        expect(numbers == std::vector<uint32_t>{5}, "ours reaches them, numbered after theirs");
+        expect(g_chat == std::vector<std::string>{"Mark 5 written, sent to Host"}, "and is confirmed on screen");
+    }
+    std::printf("junk from the other player\n");
+    junk_from_them(Host);
+    junk_from_them(Guest);
     std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);
     return g_failed != 0;
 }

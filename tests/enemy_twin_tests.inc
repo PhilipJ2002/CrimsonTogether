@@ -24,6 +24,52 @@ void test_enemy_twin() {
         CHECK(!et::decode(std::vector<uint8_t>(13, 0)));     // no kind of origin
         CHECK(!et::decode(std::vector<uint8_t>(13, 0xFF)));
     }
+    {   // The schedule a copy goes without, put back from the identity its sender told, under our own stage number.
+        constexpr uint32_t kTheirs = 0x20000303, kOurs = 0x20000111;
+        for (const bool b4090 : {false, true}) {
+            LoadSpec named = bandit;
+            named.b4090 = b4090;
+            // As the game writes it: the number after the hash and element, and all three again further on.
+            const auto whole = [&](uint32_t stage) {
+                auto v = make_load(named);
+                const size_t t0 = origin_at(v)->t0;
+                std::memcpy(v.data() + t0 + 50, &stage, 4);
+                std::memcpy(v.data() + t0 + 600, v.data() + t0 + 42, 12);
+                return v;
+            };
+            const size_t t0 = origin_at(make_load(named))->t0;
+            auto sent = whole(kTheirs);  // and as strip_spawn_identity leaves it
+            std::memset(sent.data() + t0 + 42, 0, 10);
+            std::memset(sent.data() + t0 + 600, 0, 4);
+            CHECK(stage_number(whole(kOurs)) == kOurs && !stage_number(sent) && !stage_number(make_load(camp)));
+            auto load = sent;
+            for (const LoadSpec& no_schedule : {camp, road, stage}) {
+                CHECK(!restore_schedule(load, id(no_schedule), kOurs));
+            }
+            CHECK(!restore_schedule(load, id(named), 0) && !restore_schedule(load, id(named), 0x20000000));
+            CHECK(load == sent);
+            CHECK(restore_schedule(load, id(named), kOurs) == kTheirs && load == whole(kOurs));
+            CHECK(!restore_schedule(load, id(named), kOurs));  // it names one already
+            auto once = sent;  // no second place
+            std::memset(once.data() + t0 + 600, 0, 12);
+            auto twice = sent;  // two that look like it
+            std::memcpy(twice.data() + t0 + 700, twice.data() + t0 + 600, 12);
+            for (const auto& odd : {once, twice}) {
+                load = odd;
+                CHECK(!restore_schedule(load, id(named), kOurs) && load == odd);
+            }
+        }
+        std::vector<uint8_t> short_load(0x40, 0);
+        CHECK(!restore_schedule(short_load, id(bandit), kOurs) && short_load == std::vector<uint8_t>(0x40, 0));
+        CHECK(!stage_number(short_load));
+        const auto b = et::encode_pose({0xB01F0007, true});
+        CHECK(b.size() == 5 && et::decode_pose(b)->copy == 0xB01F0007 && et::decode_pose(b)->holds);
+        CHECK(!et::decode_pose(et::encode_pose({0xB01F0007, false}))->holds);
+        auto bad = b;
+        bad[4] = 2;
+        CHECK(!et::decode_pose(bad));
+        for (size_t n : {0, 4, 6, 13}) CHECK(!et::decode_pose(std::vector<uint8_t>(n, 1)));
+    }
     {   // One identity in both worlds: a camp slot draws another individual in each.
         LoadSpec theirs = camp;
         theirs.key = 0xB0200999, theirs.variant = 54122, theirs.pos.x += 15.0f;

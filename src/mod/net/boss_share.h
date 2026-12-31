@@ -4,6 +4,7 @@
 // - both of us are on that quest: each game has its own boss. Both keep theirs,
 //   what either of us takes off it comes off the other's too, and when one
 //   falls the other's is finished here, so each quest ends natively.
+//   On 4090 only for a boss that a sequence brought in ([coop] share_bosses).
 // - only the host is: the guest sees a copy (enemy_relay), hurts it by the boss
 //   rules (guest_hits) and is told how the fight stands.
 // Only while both players share (share_state.h). Messages go both ways.
@@ -17,6 +18,8 @@ namespace cdmp::net {
 
 // [coop] enemy_hp_scale (common/coop_scaling.h): the other player's blows take 1/k off our boss.
 void boss_set_hp_scale(float k);
+// [coop] share_bosses: off, a 4090 boss stays each player's own (nothing of it is told or taken off).
+void boss_set_story_bosses(bool on);
 
 // Sniffer writer thread: every packet (header included).
 void boss_observe_s2c(const uint8_t* packet, size_t size);

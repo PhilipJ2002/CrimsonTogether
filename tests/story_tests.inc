@@ -606,6 +606,29 @@ void test_story_host() {
         g.own(story_moved(kStoryA, 1));
         CHECK(seqs(again(g)) == Seqs{1});
     }
+    {   // A stage that goes round in one state (12-31: a lap every 17 s): each lap goes out, but only the newest is
+        // kept, here and by a guest who is not on that quest, and no other step makes room for the laps.
+        StoryGame g(kStoryA);
+        story::Guest away;
+        g.do_event(7);
+        for (const auto& s : g.sent()) away.on_step(s);
+        for (uint32_t i = 0; i < story::Host::kMaxBook; ++i) {
+            g.own(story_msg(What::AskBranch, kStoryA, 1));
+            g.own(story_msg(What::Taken, kStoryA, 1));
+            g.own(story_moved(kStoryA, 0, 1));
+            g.on.clear();
+            g.do_event(3);
+            const auto lap = g.sent();
+            CHECK(lap.size() == 2 && lap[0].kind == Kind::Branch && lap[1].number == 3);
+            for (const auto& s : lap) away.on_step(s);
+            away.tick({}, nullptr, g.now += 100);
+        }
+        const auto kept = again(g);
+        CHECK(kept.size() == 3 && kept[0].seq == 1 && kept[1].seq == g.host.seq - 1 && kept[2].seq == g.host.seq);
+        CHECK(away.queue.size() == 3 && away.queue[1].step.seq == g.host.seq - 1 && away.queue[2].step.seq == g.host.seq);
+        CHECK(std::none_of(away.notes.begin(), away.notes.end(),
+                           [](const story::Note& n) { return n.why == story::kTooMany; }));
+    }
     {   // Bounded, whatever the game does.
         StoryGame g(kStoryA);
         for (uint32_t i = 0; i < 1000; ++i) g.own(story_event(What::AskEvent, kStoryA, 0, i));
@@ -860,6 +883,33 @@ void test_story_guest() {
         g.guest.stop();
         again();
         CHECK(g.guest.queue.size() == 2 && g.guest.queue[0].step.seq == 2);
+    }
+    {   // Too far from the host is said, except of a way our own game has gone before: a lap is no news.
+        StoryGame g(kStoryB);
+        g.own(story_msg(What::AskBranch, kStoryB, 1));
+        g.own(story_msg(What::Taken, kStoryB, 1));
+        g.own(story_moved(kStoryB, 0, 1));  // round in the same state
+        g.guest.on_step(story_step(1, Kind::Branch, 0, 1));  // theirs of the lap we made
+        g.guest.on_step(story_step(2, Kind::Branch, 0, 1));  // and of one we have not made yet
+        CHECK(g.loop(story::kTooFar).empty() && g.guest.queue.size() == 1 && !g.said(NoteWhat::Waits));
+        g.guest.queue.clear();
+        g.guest.on_step(story_step(3, Kind::Branch, 0, 2));  // a way we never went
+        CHECK(g.loop(story::kTooFar).empty() && g.said(NoteWhat::Waits, story::kTooFar));
+    }
+    {   // A way out and back between two laps: they are not merged, or our own first lap would take that way along.
+        StoryGame g(kStoryB);
+        g.own(story_msg(What::Ended, kStoryB, 0, 1));                // not on that quest now
+        g.guest.on_step(story_step(1, Kind::Branch, 0, 0));  // round in state 0
+        g.guest.on_step(story_step(2, Kind::Branch, 0, 1));  // out
+        g.guest.on_step(story_step(3, Kind::Branch, 2, 1));  // and back
+        g.guest.on_step(story_step(4, Kind::Branch, 0, 0));  // round again
+        CHECK(g.loop().empty() && g.guest.queue.size() == 4);
+        g.own(story_start(kStoryB));
+        g.own(story_moved(kStoryB, 0));
+        g.own(story_msg(What::AskBranch, kStoryB, 0));  // we go round ourselves
+        g.own(story_msg(What::Taken, kStoryB, 0));
+        g.own(story_moved(kStoryB, 0, 0));
+        CHECK(g.guest.queue.size() == 3 && g.guest.queue[0].step.seq == 2 && g.guest.queue[1].step.seq == 3);
     }
     {   // Late, twice, lost, and a host that began again.
         StoryGame g(kStoryB);
@@ -1972,4 +2022,26 @@ void test_story() {
     test_story_apart();
     test_story_together();
     test_story_live();
+}
+
+// Trace quests (common/journal.h): only entries new or changed since the last message are told.
+void test_journal() {
+    const journal::List& quests = journal::kLists[1];  // head 7, entries of 34
+    std::vector<uint8_t> msg(quests.head + 3 * quests.entry, 0);
+    msg[0] = 4;
+    for (uint32_t i = 0; i < 3; ++i) msg[quests.head + i * quests.entry] = static_cast<uint8_t>(0xA0 + i);
+    msg[quests.head + 4] = 2;  // the first one's state
+    journal::Seen seen;
+    const auto first = seen.changed(quests, msg, 2);
+    CHECK(first && first->size() == 2 && (*first)[0] == " A0:02 A1:" && (*first)[1] == " A2:");
+    CHECK(seen.changed(quests, msg)->empty());
+    msg[quests.head + quests.entry + 5] = 1;
+    const auto next = seen.changed(quests, msg);
+    CHECK(next && next->size() == 1 && (*next)[0] == " A1:0001");
+    seen.clear();
+    CHECK(seen.changed(quests, msg)->size() == 1);
+    CHECK(!seen.changed(quests, std::span(msg).first(msg.size() - 1)));  // cut short
+    CHECK(!seen.changed(quests, std::span(msg).first(6)) && !seen.changed(quests, {}));
+    msg[0] = 0;
+    CHECK(!seen.changed(quests, msg));  // neither whole nor a part
 }
