@@ -26,8 +26,14 @@ internal static partial class WindowTests
         Row("HomeFriend", "Instead", s => s.Shell is { Screen: Screen.Host, IsHost: true, LobbyState: not LobbyState.Off });
         Row("HomeFirst", "HostRow", s => s.Shell is { Screen: Screen.HostFirst, IsHost: true, LobbyState: not LobbyState.Off });
         Row("HomeFirst", "JoinRow", s => s.Shell is { Screen: Screen.Join, LobbyState: LobbyState.Off });
-        Row("NoLink", "Again", s => s.Shell.LobbyState == LobbyState.Connecting);
+        Row("NoLink", "First", s => s.Shell.LobbyState == LobbyState.Connecting);
+        Row("NoLine", "Second", s => s.Shell is { Screen: Screen.Host or Screen.HostFirst, LobbyState: not LobbyState.Off });
+        Row("NoLine", "Back", s => s.Shell is { Screen: Screen.Home, LobbyState: LobbyState.Off });
+        Row("NoLineFriend", "Second", s => s.Shell is { Screen: Screen.Join, LobbyState: LobbyState.Off });
+        Row("NoLinkFriend", "Second", s => s.Shell is { Screen: Screen.Join, LobbyState: LobbyState.Off });
         Row("NoLink", "Back", s => s.Shell is { Screen: Screen.Home, LobbyState: LobbyState.Off });
+
+        Network(check);
 
         // A friend's code that was lost: Join asks for it.
         var a = Open(s => s.Settings.Host = false);
@@ -36,9 +42,9 @@ internal static partial class WindowTests
         a.Close();
 
         a = Open();
-        check(Shots.Find<RowButton>(Shots.Page(a), "Again").Note is "You host, as last time. Mika needs no new code.", "start: the friend has the code");
+        check(Shots.Find<RowButton>(Shots.Page(a), "Again").Note is "You host, as last time. Mika needs no new invite.", "start: the friend has the invite");
         a.Shell.NewCode();
-        check(Shots.Find<RowButton>(Shots.Page(a), "Again").Note is "You get a code to send to your friend.", "start: after a new code the friend does need it");
+        check(Shots.Find<RowButton>(Shots.Page(a), "Again").Note is "You get an invite to send to your friend.", "start: after a new code the friend does need it");
         a.Close();
 
         a = Open(s => s.GameThere = false);
@@ -53,6 +59,35 @@ internal static partial class WindowTests
         Settle();
         check(a.Shell.Screen == Screen.Home, "start: the game is there now");
         a.Close();
+    }
+
+    /// <summary>Radmin VPN comes and goes; and the question before Windows' own.</summary>
+    private static void Network(Action<bool, string> check)
+    {
+        foreach (var (story, there, away) in new[] { ("NoLine", Screen.Host, Screen.Host), ("NoLineFriend", Screen.Join, Screen.NoLine) })
+        {
+            var s = Shots.Open(Shots.All.First(x => x.Name == story));
+            Settle();
+            check(s.Shell is { Screen: Screen.NoLine, LobbyState: LobbyState.Off }, $"network: {story}: without one nothing is sent");
+            s.Lines = [Scene.Vpn, Scene.HomeNet];
+            Scene.Wait(s.Shell.Model.LookForLineAsync());
+            Settle();
+            check(s.Shell.Screen == there && s.Shell.LobbyState != LobbyState.Off, $"network: {story}: goes on by itself when it is there ({s.Shell.Screen})");
+            s.Lines = [Scene.HomeNet];
+            Scene.Wait(s.Shell.Model.LookForLineAsync());
+            Settle();
+            check(s.Shell.Screen == away, $"network: {story}: gone again ({s.Shell.Screen})");
+            s.Close();
+        }
+        foreach (bool yes in new[] { false, true })
+        {
+            var s = Shots.Open(Shots.All.First(x => x.Name == "FirewallAsks"));
+            check(s.Shell is { Dialog.Title: "Windows will ask you once", LobbyState: LobbyState.Off }, "firewall: told before the lobby opens");
+            s.Shell.Dialog!.Close(yes);
+            Settle();
+            check((s.Shell.LobbyState != LobbyState.Off) == yes && s.Settings.ToldFirewall == yes, $"firewall: answered {yes}: {s.Shell.LobbyState}");
+            s.Close();
+        }
     }
 
     private static void FirstName(Action<bool, string> check)

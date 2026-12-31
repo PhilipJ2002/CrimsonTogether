@@ -22,6 +22,7 @@
 #include "mod/net/boss_share.h"
 #include "mod/net/coop.h"
 #include "mod/net/enemy_relay.h"
+#include "mod/net/fx_relay.h"
 #include "mod/net/guest_hits.h"
 #include "mod/net/item_gift.h"
 #include "mod/net/local_capture.h"
@@ -60,7 +61,7 @@ static std::vector<uint8_t> g_request;                    // the last one
 static int g_requests = 0;                                // the ones offered to it
 static bool g_duel = false;                               // what the blows module was last told
 static int64_t g_hp = 0;                                  // our health, x1000
-static bool g_scene = false, g_loading = false, g_own_fight = false;
+static bool g_scene = false, g_loading = false, g_own_fight = false, g_menu = false;
 static bool g_linked = false, g_zone_linked = false, g_marks_hidden = false;  // what the modules were last told
 static float g_spawn_x = 0;                    // where the other player's character was last loaded
 
@@ -248,6 +249,8 @@ bool death_scene_end() {
 }
 std::string death_scene_diag() { return {}; }
 bool sniffer_world_loading() { return g_loading; }
+bool menu_open() { return g_menu; }
+bool puppet_local_paused() { return false; }
 uint32_t capture_area() { return g_area; }
 bool boss_cutscene() { return g_scene; }
 bool boss_fight_here() { return g_own_fight; }
@@ -266,6 +269,9 @@ std::optional<proto::Vec3> puppet_position() { return std::nullopt; }
 std::optional<proto::Vec3> puppet_position_with_them() { return std::nullopt; }
 std::optional<proto::Vec3> puppet_remote_position() { return std::nullopt; }
 void puppet_event(const proto::GameEvent&, int64_t, uint64_t) {}
+bool fx_on_event(std::span<const uint8_t>, int64_t, uint64_t) { return false; }
+void fx_copy_loaded() {}
+void fx_new_partner() {}
 void puppet_note_pre_action(const proto::GameEvent&) {}
 void puppet_note_remote_position(const proto::Vec3&) {}
 void puppet_log_key_context(const proto::SpawnInfo&) {}
@@ -1016,9 +1022,23 @@ int main(int argc, char** argv) {
         w.they_send(RelKind::Revive, revive::encode({revive::Type::Down, 1}));
         w.run(1000);
         expect(g_prompt && g_prompt->name == "Friend" && !g_prompt->in_reach, "and we see it when they go down");
+        g_menu = true, g_prompt.reset();
+        w.run(200);
+        expect(!g_prompt, "but not over a menu of ours");
+        g_menu = false;
+        w.run(200);
+        expect(g_prompt.has_value(), "and again once it is closed");
         w.they_send(RelKind::Revive, revive::encode({revive::Type::Up, 1}));
         w.run(200);
         expect(!g_prompt, "until they are up");
+        ++g_life.deaths;
+        g_death = {true, true, true, revive::Screen::Offered};
+        w.run(3000);
+        g_death = {true};
+        w.run(500);
+        expect(heard(revive::Type::Down) == 2 && heard(revive::Type::Up) == 1, "our game shows us alive for a moment: not up yet");
+        w.run(1000);
+        expect(heard(revive::Type::Up) == 2, "for a second: up, though no ReviveAck came");
         w.restart_them();
         w.to_us.clear(), w.to_them.clear();
         w.now += 4000;
@@ -1031,7 +1051,7 @@ int main(int argc, char** argv) {
         w.run(3000);
         g_chat.clear();
         const auto they_revive = [&] {
-            w.they_send(RelKind::Revive, revive::encode({revive::Type::Revive, 2}));
+            w.they_send(RelKind::Revive, revive::encode({revive::Type::Revive, 3}));
             w.run(200);
         };
         g_requests = 0;
@@ -1049,6 +1069,9 @@ int main(int argc, char** argv) {
         they_revive();
         expect(g_request.back() == 0, "a second one in the form that is known to work");
         expect(g_requests == 3 && g_chat.empty(), "and again when nothing came of it; nobody was revived so far");
+        w.run(5000);
+        they_revive();
+        expect(g_requests == 4 && g_request.back() == 1, "and then free again: the two forms take turns");
         ++g_life.revives;
         g_death = {true, false, true};  // up, and the game left its death scene on
         w.run(200);
@@ -1079,6 +1102,12 @@ int main(int argc, char** argv) {
         g_death = {true};
         alone(20000);
         expect(g_requests == 1 && std::count(g_acts.begin(), g_acts.end(), Act::Respawn) == 1, "once");
+        g_acts.clear();
+        ++g_life.deaths;
+        g_death = {};  // the loading of our own respawn: we cannot be read, and no message says that it loads
+        ++g_life.self_revives;
+        alone(40000);
+        expect(g_acts.empty() && g_requests == 1, "our own respawn is under way: no second one into it");
         g_life = {}, g_own = 0, g_takes = false, g_death = {}, g_acts.clear();
     }
     std::printf("19. a duel nobody ends: off after 5 minutes, or when one of us is in another area\n");

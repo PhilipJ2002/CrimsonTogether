@@ -108,6 +108,9 @@ public:
     // over in 4 s). Still alive after that, it comes back, so our own quest can always be finished by hand.
     static constexpr uint64_t kAliveAfterMs = 5000;
     static constexpr size_t kMaxCopies = 256;  // loaded and waiting (also while we load)
+    // A camp where a copy died stays "here" this long, or ours that load later stand there alive.
+    static constexpr uint64_t kGraveMs = 10 * 60 * 1000;
+    static constexpr size_t kMaxGraves = 64;
 
     void told(uint32_t copy, uint64_t identity) {
         if (Copy* c = entry(copy)) {
@@ -122,11 +125,17 @@ public:
     }
     // The copy is in our client, with this load.
     void loaded(uint32_t copy, const Spawn& spawn) {
-        if (Copy* c = entry(copy); c && !c->died_ms) c->spawn = spawn;
+        if (Copy* c = entry(copy); c && !c->died_ms) c->spawn = spawn, c->failed.reset(), c->back = 0;
     }
-    void died(uint32_t copy, uint64_t now) {
+    // `loads_at`: what the load of one that never loaded says.
+    void died(uint32_t copy, uint64_t now, const std::optional<Spawn>& loads_at = {}) {
         const auto c = copies_.find(copy);
-        if (c != copies_.end() && !c->second.died_ms) c->second.died_ms = now ? now : 1;
+        if (c == copies_.end() || c->second.died_ms) return;
+        c->second.died_ms = now ? now : 1;
+        const auto& at = c->second.spawn ? c->second.spawn : c->second.failed ? c->second.failed : loads_at;
+        if (!at) return;
+        if (graves_.size() >= kMaxGraves) graves_.erase(graves_.begin());
+        graves_.emplace_back(at->place, now);
     }
     // Not in our client any more; `for_good`: the host removed it. One that died is forgotten by expire().
     void gone(uint32_t copy, bool for_good) {
@@ -145,28 +154,65 @@ public:
         });
         return alive;
     }
-    void clear() { copies_.clear(); }
+    void clear() { copies_.clear(), graves_.clear(); }
+
+    // The host's copies of the camp around this enemy of ours have come (one that has died counts, for kGraveMs).
+    // Before, the zone hides nothing there: the host's game may not have loaded that camp yet, and the guest stood
+    // in an empty one for 50 s (31 Dec).
+    bool camp_here(const Spawn& ours, uint64_t now) const {
+        constexpr float kCampM = 60.0f;
+        const auto within = [&](const proto::Vec3& p) { return enemy_load::flat_distance(p, ours.place) <= kCampM; };
+        return std::any_of(copies_.begin(), copies_.end(),
+                           [&](const auto& c) { return c.second.spawn && within(c.second.spawn->place); }) ||
+               std::any_of(graves_.begin(), graves_.end(),
+                           [&](const auto& g) { return now - g.second < kGraveMs && within(g.first); });
+    }
+    // The copy will not be seen. `ours`: the one of ours that stays for it; 0: ours may load later (17 s, 31 Dec),
+    // and stay() finds it.
+    void failed(uint32_t copy, const Spawn& spawn, uint32_t ours = 0) {
+        if (Copy* c = entry(copy)) c->failed = spawn, c->failed->identity = c->identity, c->back = ours;
+    }
+    bool any_failed() const {
+        return std::any_of(copies_.begin(), copies_.end(), [](const auto& c) { return c.second.failed.has_value(); });
+    }
+    uint32_t back_of(uint32_t copy) const {  // 0: none
+        const auto c = copies_.find(copy);
+        return c == copies_.end() ? 0 : c->second.back;
+    }
+    // One enemy of ours for each failed copy that has none yet; returns all that stay, so it can be called each tick.
+    std::vector<uint32_t> stay(const std::vector<std::pair<uint32_t, Spawn>>& ours) {
+        std::vector<std::pair<uint32_t, Spawn>> theirs;
+        for (const auto& [copy, c] : copies_) {
+            if (c.failed && c.identity && !c.back && !c.died_ms) theirs.emplace_back(copy, with_identity(*c.failed, c));
+        }
+        pair(theirs, ours, &Copy::back);
+        std::vector<uint32_t> out;
+        for (const auto& [copy, c] : copies_) {
+            if (c.back) out.push_back(c.back);
+        }
+        return out;
+    }
 
     // Gives each living copy here the enemy of ours that it stands in for, if it has none yet.
     void match(const std::vector<std::pair<uint32_t, Spawn>>& ours) {
-        std::vector<std::tuple<float, uint32_t, uint32_t>> pairs;  // metres, copy, ours
+        std::vector<std::pair<uint32_t, Spawn>> theirs;
         for (const auto& [copy, c] : copies_) {
-            if (!c.stands() || c.ours) continue;
-            Spawn theirs = *c.spawn;
-            theirs.identity = c.identity;  // its load came without its origin
-            for (const auto& [key, spawn] : ours) {
-                if (const auto d = same(theirs, spawn); d && !copy_of(key)) pairs.emplace_back(*d, copy, key);
-            }
+            if (c.stands() && !c.ours) theirs.emplace_back(copy, with_identity(*c.spawn, c));
         }
-        std::sort(pairs.begin(), pairs.end());
-        for (const auto& [d, copy, key] : pairs) {
-            if (Copy& c = copies_[copy]; !c.ours && !copy_of(key)) c.ours = key;
-        }
+        pair(theirs, ours, &Copy::ours);
     }
     // Our server says ours died or was removed.
     void ours_gone(uint32_t key) {
         for (auto& [copy, c] : copies_) {
             if (c.ours == key) c.ours = 0;
+            // Removed: it may load again under a new key. Killed: another of ours must not appear in its place.
+            if (c.back == key && c.back_died != key) c.back = 0;
+        }
+    }
+    // Called before ours_gone() for one that was killed.
+    void ours_died(uint32_t key) {
+        for (auto& [copy, c] : copies_) {
+            if (c.back == key) c.back_died = key;
         }
     }
     bool hides(uint32_t key, uint64_t now) const {
@@ -186,7 +232,10 @@ private:
     struct Copy {
         uint64_t identity = 0;       // 0: the host has not told us (an older build never does)
         std::optional<Spawn> spawn;  // set while it is in our client
+        std::optional<Spawn> failed;
         uint32_t ours = 0;
+        uint32_t back = 0;  // ours that stays, for the copy failed
+        uint32_t back_died = 0;
         uint64_t died_ms = 0;
         bool stands() const { return identity && spawn && !died_ms; }
     };
@@ -205,7 +254,30 @@ private:
         }
         return 0;
     }
+    static Spawn with_identity(Spawn s, const Copy& c) {
+        s.identity = c.identity;  // its load came without its origin
+        return s;
+    }
+    bool stays(uint32_t key) const {
+        return std::any_of(copies_.begin(), copies_.end(), [&](const auto& c) { return key && c.second.back == key; });
+    }
+    // Nearest first, one for each: every pair of a copy in `theirs` and a free enemy of ours that is the same.
+    void pair(const std::vector<std::pair<uint32_t, Spawn>>& theirs,
+              const std::vector<std::pair<uint32_t, Spawn>>& ours, uint32_t Copy::*slot) {
+        const auto is_free = [&](uint32_t key) { return !copy_of(key) && !stays(key); };
+        std::vector<std::tuple<float, uint32_t, uint32_t>> pairs;  // metres, copy, ours
+        for (const auto& [copy, their] : theirs) {
+            for (const auto& [key, spawn] : ours) {
+                if (const auto d = same(their, spawn); d && is_free(key)) pairs.emplace_back(*d, copy, key);
+            }
+        }
+        std::sort(pairs.begin(), pairs.end());
+        for (const auto& [d, copy, key] : pairs) {
+            if (Copy& c = copies_[copy]; !(c.*slot) && is_free(key)) c.*slot = key;
+        }
+    }
     std::map<uint32_t, Copy> copies_;
+    std::vector<std::pair<proto::Vec3, uint64_t>> graves_;  // where a copy died, and when
 };
 
 // Room for one more in a record of our own enemies (key -> something with `seq` and `passer_by`) of at most `max`:

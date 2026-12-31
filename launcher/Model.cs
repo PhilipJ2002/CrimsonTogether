@@ -15,6 +15,8 @@ internal sealed record Outcome(bool Ok, string Text);
 /// </summary>
 internal sealed class Model
 {
+    /// <summary>"Get Radmin VPN": its makers' page. The player downloads and installs it.</summary>
+    public const string VpnUrl = "https://www.radmin-vpn.com/";
     /// <summary>"Guide and source": the page of this mod.</summary>
     public const string GuideUrl = "https://github.com/PhilipJ2002/CrimsonTogether";
 
@@ -26,6 +28,11 @@ internal sealed class Model
     internal Func<string?> FindGame = Game.Find;
     internal Func<bool> GameRuns = Game.Running;
     internal Action<ProcessStartInfo> Run = p => Process.Start(p)?.Dispose();
+    internal Func<IReadOnlyList<Line>> FindLines = Line.All;
+    internal Func<string, Task<int?>> Ping = relay => RelayPing.MeasureAsync(relay);
+    internal OwnRelay? OwnRelay = new();
+    /// <summary>Instead of the real address, "host:port".</summary>
+    internal string? RelayAt;
     internal TimeSpan GameCheckEvery = TimeSpan.FromSeconds(2), GameStartsWithin = TimeSpan.FromMinutes(3), LaunchAgainAfter = TimeSpan.FromSeconds(10);
 
     /// <summary>What the last look at the game folder found.</summary>
@@ -47,6 +54,7 @@ internal sealed class Model
         if (RoomCode.Normalize(Settings.HostCode) is { } code) Settings.HostCode = code;
         else NewCode();
         Settings.JoinCode = RoomCode.Normalize(Settings.JoinCode);
+        Settings.JoinAddress = Line.Find(Settings.JoinAddress);
     }
 
     // ------------------------------------------------------------ settings, codes, the friend
@@ -63,8 +71,8 @@ internal sealed class Model
     /// <summary>The player's name as the friend sees it: at most 24 plain characters, "Player" when nothing is left.</summary>
     public string Name => Ini.CleanName(Settings.Name);
 
-    /// <summary>The code of the role in Settings.Host, 16 characters (RoomCode.Format shows it); null = no friend's code yet.</summary>
-    public string? LobbyCode => Settings.Host ? Settings.HostCode : Settings.JoinCode;
+    /// <summary>The code of the role in Settings.Host, 16 characters (RoomCode.Format shows it); null = no friend's invite yet, or an old one without an address.</summary>
+    public string? LobbyCode => Settings.Host ? Settings.HostCode : Settings.JoinAddress != null ? Settings.JoinCode : null;
 
     /// <summary>This player hosts, with their own code.</summary>
     public void Host()
@@ -73,22 +81,27 @@ internal sealed class Model
         Save();
     }
 
-    /// <summary>This player joins with the code in what they typed or pasted (a whole invite is fine). False = no code in it, or their own.</summary>
+    /// <summary>This player joins with the invite in what they pasted; the code alone will do for the friend of last time. False = no code or no address in it, or their own.</summary>
     public bool Join(string text)
     {
-        if (RoomCode.Find(text) is not { } code || code == Settings.HostCode) return false;
+        if (RoomCode.Find(text) is not { } code || code == Settings.HostCode || AddressOf(code, text) is not { } address) return false;
         Settings.Host = false;
         // Who is behind another code is only known when we meet: "Play with Mika" must not lead to somebody else.
         if (code != Settings.JoinCode) (Settings.FriendName, Settings.FriendHasCode) = ("", false);
-        Settings.JoinCode = code;
+        (Settings.JoinCode, Settings.JoinAddress) = (code, address);
         Save();
         return true;
     }
 
-    /// <summary>What to say under the field for the friend's code while they type. Good: true = Join takes it, false = it never will, null = not complete yet.</summary>
+    private string? AddressOf(string code, string text) => Line.Find(text) ?? (code == Settings.JoinCode ? Settings.JoinAddress : null);
+
+    /// <summary>What to say under the field for the friend's invite while they type. Good: true = Join takes it, false = it never will, null = not complete yet.</summary>
     public (bool? Good, string Text) CodeHint(string typed) =>
-        RoomCode.Find(typed) is { } code ? code == Settings.HostCode ? (false, L.T("This is your own code. Ask your friend for theirs.")) : (true, L.T("The code is complete"))
-        : RoomCode.Signs(typed).Length is > 0 and var n ? (null, L.F("{0} of 16 signs", n)) : (null, L.T("16 letters and numbers"));
+        RoomCode.Find(typed) is { } code
+            ? code == Settings.HostCode ? (false, L.T("This is your own invite. Ask your friend for theirs."))
+            : AddressOf(code, typed) == null ? (null, L.T("No address in it. Your friend needs the newest version, then Copy invite again."))
+            : (true, L.T("The invite is complete"))
+        : RoomCode.Signs(typed).Length is > 0 and var n ? (null, L.F("{0} of 16 signs", n)) : (null, L.T("The whole message, as your friend sent it"));
 
     /// <summary>A new own code: the old one stops working for whoever has it.</summary>
     public void NewCode()
@@ -98,17 +111,21 @@ internal sealed class Model
         Save();
     }
 
-    /// <summary>The text of "Copy invite".</summary>
+    /// <summary>The text of "Copy invite": the code, and the address of this PC in Line.</summary>
     public string Invite =>
-        L.T("Play Crimson Desert with me. Open the launcher, press Join a friend and paste this code:") + " " + RoomCode.Format(Settings.HostCode!);
+        L.T("Play Crimson Desert with me. Open the launcher, press Join a friend and paste this whole message:") + $" {RoomCode.Format(Settings.HostCode!)} {Line?.Address}";
+
+    /// <summary>The last friend has the invite as it is now. While no network is there the address is as it was.</summary>
+    public bool FriendHasInvite => Settings.FriendHasCode && (Line == null || Settings.SentAddress == Line.Address.ToString());
 
     /// <summary>The friend is in the lobby: remembered for "Play with Mika" next time. Call it as often as you like.</summary>
     public void Met(string friendName)
     {
         var name = Ini.CleanName(friendName);
         bool hasCode = Settings.Host || (Settings.FriendHasCode && name == Settings.FriendName);
-        if (name == Settings.FriendName && hasCode == Settings.FriendHasCode) return;
-        (Settings.FriendName, Settings.FriendHasCode) = (name, hasCode);
+        var sent = Settings.Host && Line != null ? Line.Address.ToString() : Settings.SentAddress;
+        if (name == Settings.FriendName && hasCode == Settings.FriendHasCode && sent == Settings.SentAddress) return;
+        (Settings.FriendName, Settings.FriendHasCode, Settings.SentAddress) = (name, hasCode, sent);
         Save();
     }
 
@@ -161,7 +178,7 @@ internal sealed class Model
         : seen.BuildProblem is { } build ? build
         : seen.Mod == ModState.ForeignLoader ? Mod.ForeignLoaderText
         : seen.Mod == ModState.Off ? L.T("The mod is off. Turn it on first.")
-        : !hasCode ? L.T("Enter your friend's code first.")
+        : !hasCode ? L.T("Paste your friend's invite first.")
         : "";
 
     private static string NoGame => L.T("Crimson Desert was not found. Pick its folder under This PC.");
@@ -176,7 +193,7 @@ internal sealed class Model
     private async Task LookAsync()
     {
         var (dir, find) = (Settings.GameDir, FindGame);
-        (_seen, bool runs) = await Task.Run(() => (Look(() => (dir == null ? null : Game.BinFolder(dir)) ?? find()), GameRuns()));
+        (_seen, bool runs, _lines) = await Task.Run(() => (Look(() => (dir == null ? null : Game.BinFolder(dir)) ?? find()), GameRuns(), FindLines()));
         Looked = true;
         // Not forgotten when nothing was found: the drive may only be unplugged.
         if (_seen.Bin is { } bin && bin != dir)
@@ -275,9 +292,9 @@ internal sealed class Model
 
     private string BuildIni()
     {
-        // Nobody's code yet (Install before the first evening): as host, whose code always exists. The next Start writes the role anew.
-        bool host = Settings.Host || Settings.JoinCode == null;
-        return CoopSettings.Apply(Ini.Build(host, Settings.Name, Settings.Relay, (host ? Settings.HostCode : Settings.JoinCode)!), Settings);
+        // Nobody's invite yet (Install before the first evening): as host, whose code always exists. The next Start writes the role anew.
+        bool host = Settings.Host || LobbyCode == null;
+        return CoopSettings.Apply(Ini.Build(host, Settings.Name, RelayOf(host), (host ? Settings.HostCode : Settings.JoinCode)!), Settings);
     }
 
     /// <summary>
@@ -316,25 +333,90 @@ internal sealed class Model
         }
     }
 
-    // ------------------------------------------------------------ connection, public games
+    // ------------------------------------------------------------ the connection
 
-    /// <summary>The round trip to the relay both players go through; null = not measured yet, or no answer. Set from outside only for pictures (launcher.tests/Shots.cs).</summary>
+    private IReadOnlyList<Line> _lines = [];
+    private bool _sameHome;
+
+    /// <summary>
+    /// The network that leads to the friend; null = none. For a guest it is the one the invite's address lies in, for a host the best
+    /// one to be reached in. Every PC has a home network, so it counts only once the player has said that the friend is there too.
+    /// </summary>
+    public Line? Line => _lines.FirstOrDefault(l => !Settings.Host && Settings.JoinAddress is { } friend ? l.Reaches(friend) : l.Kind != LineKind.Home || _sameHome);
+
+    /// <summary>"We are in the same home". Not saved: on another evening the VPN may be off, and the friend elsewhere cannot use a home address.</summary>
+    public void SameHome()
+    {
+        _sameHome = true;
+        Changed?.Invoke();
+    }
+
+    /// <summary>Where lobby and game of this PC meet the friend's: at the relay on the host's PC. "host:port".</summary>
+    public string Relay => RelayOf(Settings.Host);
+
+    private string RelayOf(bool host) => RelayAt ?? $"{(host ? "127.0.0.1" : Settings.JoinAddress)}:{OwnRelay.Port}";
+
+    /// <summary>Why the relay does not run on this PC; "" = it does, or was not needed yet.</summary>
+    public string RelayProblem { get; private set; } = "";
+
+    /// <summary>Windows' firewall lets nobody reach this PC's relay.</summary>
+    public bool FirewallBlocks { get; private set; }
+
+    /// <summary>For the host: the relay runs afterwards, or RelayProblem says why not.</summary>
+    public Task<Outcome> OpenRelayAsync() => Once(async () =>
+    {
+        RelayProblem = OwnRelay is { } own ? await Task.Run(own.OpenAsync) : "";
+        Changed?.Invoke();
+        return new(RelayProblem == "", RelayProblem);
+    });
+
+    /// <summary>The launcher closes. A game that runs keeps the relay: the friend's game is connected through it.</summary>
+    public void Close()
+    {
+        if (GameRun == GameRun.Closed && !GameRuns()) OwnRelay?.Stop();
+    }
+
+    /// <summary>Has a VPN come or gone, does the firewall refuse?</summary>
+    public Task LookForLineAsync() => Once(async () =>
+    {
+        var (lines, blocks) = await Task.Run(() => (FindLines(), Settings.Host && OwnRelay.IsBlocked()));
+        if (!lines.SequenceEqual(_lines) || blocks != FirewallBlocks)
+        {
+            (_lines, FirewallBlocks) = (lines, blocks);
+            Changed?.Invoke();
+        }
+        return new(true, "");
+    });
+
+    /// <summary>From this PC to the friend's and back; null = not measured yet, or no answer. The guest measures it, the host has it from there (Shell.Hear).</summary>
     public int? PingMs { get; internal set; }
-    /// <summary>PingAsync has finished once: until then no PingMs means nothing.</summary>
+    /// <summary>PingAsync has finished since the lobby was opened: until then no PingMs means nothing.</summary>
     public bool Pinged { get; internal set; }
-    public bool ConnectionGood => PingMs <= LobbyChecks.GoodPingMs;
+    public bool ConnectionGood => PingMs is { } ms ? ms <= LobbyChecks.GoodPingMs : !Pinged && Line != null;
     public string ConnectionText =>
         PingMs is { } ms ? (ConnectionGood ? L.T("Connection good") : L.F("Connection slow ({0} ms)", ms))
-        : Pinged ? L.T("No answer from the connection") : L.T("Checking the connection");
+        : Pinged ? L.T("The friend's PC does not answer")
+        : !Looked ? L.T("Checking the connection")
+        : Line is { } line ? L.F("{0} found", line.Name) : L.T("No network with your friend yet");
 
+    /// <summary>For the guest.</summary>
     public Task PingAsync() => Once(async () =>
     {
-        var relay = Settings.Relay;
-        PingMs = await Task.Run(() => RelayPing.MeasureAsync(relay));  // on the window's thread its drawing would count as delay
+        var relay = Relay;
+        PingMs = await Task.Run(() => Ping(relay));  // on the window's thread its drawing would count as delay
         Pinged = true;
         Changed?.Invoke();
         return new(PingMs != null, ConnectionText);
     });
+
+    /// <summary>For the diagnosis: what the way to the friend looks like from here.</summary>
+    private async Task<string> DescribeLineAsync()
+    {
+        int? ms = Settings.Host || Line != null ? await Ping(Relay) : null;  // without the network the address is a stranger's
+        return $"Connection: {(Settings.Host ? "host" : "guest")}, networks: {(_lines.Count == 0 ? "none" : string.Join(", ", _lines.Select(l => l.Name)))}, "
+            + $"relay on {(Settings.Host ? "this PC" : "the host's PC")}: {(ms != null ? $"answers in {ms} ms" : "no answer")}{(RelayProblem == "" ? "" : $" ({RelayProblem})")}, "
+            + $"firewall: {(FirewallBlocks ? "blocks it" : "no block found")}";
+    }
 
     // ------------------------------------------------------------ help
 
@@ -343,8 +425,8 @@ internal sealed class Model
 
     internal Task<Outcome> MakeDiagnoseZipAsync(string path) => Once(async () =>
     {
-        var (bin, name) = (GameFolder, Name);
-        try { await Task.Run(() => Diagnose.Build(path, bin, name, LauncherVersion)); }
+        var (bin, name, line) = (GameFolder, Name, await DescribeLineAsync());
+        try { await Task.Run(() => Diagnose.Build(path, bin, name, LauncherVersion, connection: line)); }
         catch (Exception e) { return new(false, L.F("Couldn't make the zip ({0}).", e.Message)); }
         ShowInExplorer(path);
         return new(true, L.T("The zip is on your Desktop. Send it to your friend, with what happened."));
@@ -364,6 +446,9 @@ internal sealed class Model
 
     /// <summary>Opens a page or a folder; for the Url constants above.</summary>
     public Outcome Open(string url) => TryRun(new ProcessStartInfo(url) { UseShellExecute = true }, url);
+
+    /// <summary>Windows' own list of what may be reached from the network; the player ticks the boxes there.</summary>
+    public Outcome OpenFirewall() => TryRun(new ProcessStartInfo("control.exe", "/name Microsoft.WindowsFirewall /page pageConfigureApps") { UseShellExecute = true }, L.T("the Windows firewall"));
 
     /// <summary>"Show the file": this launcher's own exe in Explorer, to send it to the friend.</summary>
     public Outcome ShowLauncherFile() => ShowInExplorer(Environment.ProcessPath!);

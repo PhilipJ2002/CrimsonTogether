@@ -17,6 +17,8 @@
 //   and injects the AttackTargetAck of that attack from the other player's
 //   copy (the AI notices it), with the stagger when that attack staggers
 //   ([coop] guest_hit_stagger: restriction + hit buff, pieza4-tambaleo.md).
+//   A lethal blow gets none of that: the finishing hit's own AttackTargetAck is
+//   turned, as it arrives, to come from the other player.
 //   A boss only loses HP, never the last of it, and only while we share quests
 //   and bosses: its stage decides how the fight goes on (common/hit_batch.h).
 //   Any other enemy that a quest's stage placed dies like the rest, but only by
@@ -33,7 +35,8 @@ namespace cdmp::net {
 
 void guest_hits_set_enabled(bool on, bool stagger);
 // [coop] finish_arrow: a lethal blow of the other player ends with our usual
-// arrow (a normal death animation) instead of the old collision.
+// arrow (a normal death animation) instead of the collision. Off: the arrow did
+// not kill in any logged kill on 4090, so it only delayed the death.
 void guest_hits_set_finish_arrow(bool on);
 // [coop] enemy_hp_scale (common/coop_scaling.h): an enemy of ours that the
 // other player is fighting takes damage / k. 1 = off.
@@ -57,6 +60,9 @@ void guest_hits_on_gear_change();
 // Sniffer writer thread.
 void guest_hits_observe_c2s(const uint8_t* packet, size_t size);
 void guest_hits_observe_s2c(const uint8_t* packet, size_t size);
+// The AttackTargetAck of our finishing hit for the other player's kill, turned
+// to come from them. True: `packet` changed. The client's NetworkThread.
+bool guest_hits_aim_s2c(uint8_t* packet, size_t size);
 
 // Co-op (network thread, every loop): GuestHit events to send; also applies
 // the other player's hits that are due and finishes lethal ones.

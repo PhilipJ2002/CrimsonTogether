@@ -67,9 +67,6 @@ internal static class L
         ["Who hosts?"] = ("¿Quién hace de anfitrión?", "누가 호스트를 맡나요?"),
         ["It must be the one who is less far in the story."] = ("Tiene que ser quien vaya más atrás en la historia.", "스토리 진행이 덜 된 사람이 맡아야 합니다."),
         ["The host leads the story."] = ("El anfitrión lleva la historia.", "스토리는 호스트가 이끕니다."),
-        ["Quest steps the host does also count for the guest, not the other way round. Boss fights count for both."] =
-            ("Los pasos de misión que hace el anfitrión también cuentan para el invitado, no al revés. Los jefes cuentan para los dos.",
-             "호스트가 진행한 퀘스트 단계는 게스트에게도 적용되지만 반대는 아닙니다. 보스전은 두 사람 모두에게 적용됩니다."),
         ["It changes your own save."] = ("Cambia tu propia partida guardada.", "내 세이브가 바뀝니다."),
         ["Both saves are backed up by themselves before sharing starts."] = ("Las dos partidas se copian solas antes de empezar a compartir.", "공유가 시작되기 전에 두 사람의 세이브가 자동으로 백업됩니다."),
         ["New and hardly tested. Try it first on a save you can lose."] =
@@ -117,8 +114,6 @@ internal static class L
         ["Checking"] = ("Comprobando", "확인 중"),
         ["Good"] = ("Buena", "좋음"),
         ["Good for both"] = ("Buena para los dos", "둘 다 좋음"),
-        ["Slow for you"] = ("Lenta para ti", "내 연결이 느림"),
-        ["Slow for {0}"] = ("Lenta para {0}", "{0} 님의 연결이 느림"),
         ["Your connection is slow ({0} ms). You can play, but you will see each other late."] =
             ("Tu conexión es lenta ({0} ms). Podéis jugar, pero os veréis con retraso.",
              "내 연결이 느립니다 ({0} ms). 플레이할 수는 있지만 서로 늦게 보입니다."),
@@ -167,7 +162,6 @@ internal static class L
              "먼저 Crimson Desert를 종료하세요 (실행 중에는 파일이 잠깁니다)."),
         ["The game folder could not be read or changed ({0})."] = ("No se pudo leer o cambiar la carpeta del juego ({0}).", "게임 폴더를 읽거나 바꿀 수 없습니다 ({0})."),
         ["The mod is off. Turn it on first."] = ("El mod está apagado. Enciéndelo primero.", "모드가 꺼져 있습니다. 먼저 켜세요."),
-        ["Enter your friend's code first."] = ("Escribe primero el código de tu amigo.", "먼저 친구의 코드를 입력하세요."),
         ["No {0} in that folder or its bin64 folder."] = ("No hay ningún {0} en esa carpeta ni en su carpeta bin64.", "그 폴더와 bin64 폴더에 {0} 파일이 없습니다."),
         ["Game found."] = ("Juego encontrado.", "게임을 찾았습니다."),
         ["Mod installed."] = ("Mod instalado.", "모드를 설치했습니다."),

@@ -95,7 +95,8 @@ internal static class Game
             : L.F("Your Crimson Desert is version {0}, but the mod needs {1}. Let Steam update the game.", which, SupportedBuild);
     }
 
-    public static bool Running() => Process.GetProcessesByName("CrimsonDesert").Length > 0;
+    // Replaced by the tests: they work on folders of their own, while somebody may be playing on this PC.
+    public static Func<bool> Running = () => Process.GetProcessesByName("CrimsonDesert").Length > 0;
 
     public const string LaunchUrl = "steam://rungameid/" + SteamAppId;
     /// <summary>The game's page in the Steam library, where an update can be started.</summary>
@@ -291,7 +292,7 @@ internal static class Mod
         if (Game.Running()) throw new InvalidOperationException(L.T("Close Crimson Desert first (its files are locked while it runs)."));
     }
 
-    private static bool SameBytes(string path, byte[] data)
+    internal static bool SameBytes(string path, byte[] data)
     {
         try { return new FileInfo(path).Length == data.Length && File.ReadAllBytes(path).AsSpan().SequenceEqual(data); }
         catch (IOException) { return false; }

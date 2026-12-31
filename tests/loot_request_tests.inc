@@ -158,13 +158,15 @@ void test_loot_messages() {
     CHECK(loot::get<uint32_t>(shot, 36) == loot::kProjectile);
 
     // The answer names it by its kind and our key; anything else is not ours.
-    loot::Bytes ack(187);
-    loot::put(ack, 0x15, loot::kProjectile);
-    loot::put(ack, 0x19, own);
-    loot::put(ack, 0x1D, uint32_t{0x00030007});
+    loot::Bytes ack(396);
+    loot::put(ack, 0x00, own);
+    loot::put(ack, 0x15, own);
+    loot::put(ack, 0x72, loot::kProjectile);
+    loot::put(ack, 0x76, own);
+    loot::put(ack, 0x7A, uint32_t{0x00030007});
     CHECK(loot::created_projectile(ack, own) == 0x00030007u);
     CHECK(!loot::created_projectile(ack, own + 1));
-    CHECK(!loot::created_projectile(std::span(ack).first(0x20), own));
+    CHECK(!loot::created_projectile(std::span(ack).first(0x7C), own));
     CHECK(!loot::created_projectile({}, own));
     const auto hit = loot::projectile_hit(7, own, twin, pos);
     CHECK(hit.size() == 28 && loot::get<uint32_t>(hit, 0) == own && loot::get<uint32_t>(hit, 4) == 7);

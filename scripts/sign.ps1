@@ -26,7 +26,7 @@ $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\si
     Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
 if (-not $signtool) { throw 'signtool.exe not found (Windows SDK)' }
 
-$files = @('CrimsonTogether.asi', 'cdmp_relay.exe', 'cdmp_peer.exe', 'cdmp_host.exe', 'cdmp_probe.exe') |
+$files = @('CrimsonTogether.asi', 'CrimsonTogetherRelay.exe', 'cdmp_peer.exe', 'cdmp_host.exe', 'cdmp_probe.exe') |
     ForEach-Object { Join-Path $bin $_ } | Where-Object { Test-Path $_ }
 if (-not $files) { throw "Nothing built in $bin (run scripts\build.ps1 first)" }
 

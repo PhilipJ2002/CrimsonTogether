@@ -20,11 +20,15 @@ internal static partial class Shots
             Click(s, "Look");
             Scene.Wait(s.Shell.Model.RefreshAsync());
         }),
-        ("NoLink", _ => { }, s =>
+        ("NoLine", s => s.Lines = [Scene.HomeNet], s => s.Shell.OpenLobby()),
+        ("NoLineFriend", s => { AsGuest(s); s.Lines = [Scene.HomeNet]; }, s => s.Shell.JoinLobby()),
+        ("NoLink", _ => { }, s => s.Shell.Hear(LobbyState.NoAnswer, null, null)),
+        ("NoLinkFriend", s => { AsGuest(s); s.PingMs = null; }, s =>
         {
-            s.Shell.Model.PingMs = null;
             s.Shell.Hear(LobbyState.NoAnswer, null, null);
+            Scene.Wait(s.Shell.Model.PingAsync());
         }),
+        ("FirewallAsks", s => { NobodyYet(s); s.Settings.ToldFirewall = false; }, s => s.Shell.OpenLobby()),
         // Both are asked in the lobby, on "I am ready".
         ("ModIsOff", _ => { }, s =>
         {

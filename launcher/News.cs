@@ -14,15 +14,18 @@ internal sealed partial class Shell
     internal static TimeSpan NewsStay = TimeSpan.FromSeconds(8);
     /// <summary>The host's launcher answers within a moment: before that "nobody is here" would only flash up.</summary>
     internal static TimeSpan LookFor = TimeSpan.FromSeconds(3);
+    /// <summary>For the host: long enough for the friend to press Join, before the firewall is brought up.</summary>
+    internal static TimeSpan WaitFor = TimeSpan.FromSeconds(45);
 
     private DispatcherTimer? _newsEnds, _lookEnds;
     private bool _wasHere;  // the friend, since this lobby was opened
+    private bool _left;  // and went by themselves; the host's relay ends soon after that
     private bool _iStopped;
 
     /// <summary>Something that happened a moment ago; null = nothing.</summary>
     public News? Happened { get; private set; }
 
-    /// <summary>A guest, and after a while still no host.</summary>
+    /// <summary>After a while still nobody.</summary>
     public bool Nobody { get; private set; }
 
     /// <summary>The friend's game is open, mine is not.</summary>
@@ -39,23 +42,32 @@ internal sealed partial class Shell
     /// <summary>Under the code field, while the launcher looks for the host.</summary>
     public News Looking => LobbyState switch
     {
+        LobbyState.NoAnswer when _left => Left,
         LobbyState.NoAnswer => ConnectionGone with { Button = L.T("Stop"), Press = StopLooking },
         LobbyState.CodeInUse => new(NoteKind.Bad, L.T("Somebody else has joined already. Is the launcher open twice?"), L.T("Try again"), Enter),
-        LobbyState.Waiting when _wasHere => new(NoteKind.Wait, L.F("{0} left the lobby. Looking for it again.", FriendStart), L.T("Stop"), StopLooking),
+        LobbyState.Waiting when _wasHere => Left,
         LobbyState.Waiting when Nobody => new(NoteKind.Bad, L.F("Nobody has this lobby open. Ask {0} to press Open the lobby.", FriendShort), L.T("Try again"), Enter),
         _ => new(NoteKind.Wait, L.T("Looking for the lobby"), L.T("Stop"), StopLooking),
     };
+
+    private News Left => new(NoteKind.Wait, L.F("{0} left the lobby. Looking for it again.", FriendStart), L.T("Stop"), StopLooking);
 
     private static News ConnectionGone => new(NoteKind.Wait, L.T("The connection is gone. Trying again."));
 
     private News? Standing()
     {
+        // Nobody can come in: that is why they are not here.
+        if (IsHost && Friend == null && Model.Line == null) return new(NoteKind.Bad, L.F("{0} cannot reach this PC any more. Is the VPN on?", FriendStart));
+        if (IsHost && Friend == null && Model.FirewallBlocks) return new(NoteKind.Bad, L.F("The Windows firewall keeps {0} out. Press Change settings there, then tick private and public.", FriendShort), L.T("Open the firewall"), OpenFirewall);
         // My own PC first. With the friend here Problem has a row for it.
         if (Friend == null && Checks.FirstOrDefault(c => c.Blocks) is { } bad) return Of(bad, NoteKind.Bad);
         if (Model is { StartProblem: { Length: > 0 } problem, ModState: ModState.ForeignLoader }) return new(NoteKind.Bad, problem, L.T("This PC and help"), () => Show(Screen.ThisPC));
         if (Checks.FirstOrDefault(c => c is { Fine: false, Title: "", Text: not "" }) is { } odd) return Of(odd, NoteKind.None);
+        if (IsHost && Friend == null && Nobody && !_wasHere) return new(NoteKind.None, L.F("{0} gets no answer? You both need the newest version. Then the firewall: private and public.", FriendStart), L.T("Open the firewall"), OpenFirewall);
         return Friend != null && Settings.ShareStory && Friend.ShareStory ? new(NoteKind.Good, L.T("Quests are shared. Both saves are backed up first.")) : null;
     }
+
+    private void OpenFirewall() => _ = Tell(L.T("The firewall did not open"), Task.FromResult(Model.OpenFirewall()));
 
     private News Of(LobbyCheck c, NoteKind kind)
     {
@@ -93,8 +105,8 @@ internal sealed partial class Shell
     /// <summary>A lobby is opened: nothing has happened in it yet. Like Hear also for invented data.</summary>
     internal void NoticeEntered()
     {
-        (Friend, Seconds, Happened, _wasHere, Nobody) = (null, null, null, false, false);
-        After(ref _lookEnds, LookFor, () =>
+        (Friend, Seconds, Happened, _wasHere, _left, Nobody) = (null, null, null, false, false, false);
+        After(ref _lookEnds, IsHost ? WaitFor : LookFor, () =>
         {
             Nobody = true;
             Update();
@@ -104,7 +116,8 @@ internal sealed partial class Shell
     /// <summary>Called before the new state is taken over.</summary>
     private void Notice(LobbyState state, LobbyInfo? friend, int? seconds)
     {
-        if (friend != null) _wasHere = true;
+        if (friend != null) (_wasHere, _left) = (true, false);
+        else if (Friend != null) _left = state != LobbyState.NoAnswer;
         if (state == LobbyState.Off || seconds != null || (friend != null && Friend == null)) Happened = null;
         // Without a connection it is not the friend who left.
         else if (friend == null && Friend != null && state != LobbyState.NoAnswer) Say(L.F("{0} left the lobby. Your code still works.", FriendStart));

@@ -20,7 +20,7 @@ internal sealed partial class MainWindow : Window
     private static readonly Dictionary<Screen, Type> Controls = new()
     {
         [Screen.Home] = typeof(Home), [Screen.HomeFirst] = typeof(HomeFirst), [Screen.HomeFriend] = typeof(Home),
-        [Screen.GameMissing] = typeof(GameMissing), [Screen.NoLink] = typeof(NoLink),
+        [Screen.GameMissing] = typeof(GameMissing), [Screen.NoLine] = typeof(NoLink), [Screen.NoLink] = typeof(NoLink),
         [Screen.Join] = typeof(Join), [Screen.Host] = typeof(Host), [Screen.HostFirst] = typeof(Host), [Screen.Here] = typeof(Here),
         [Screen.HereWait] = typeof(Here), [Screen.HereFriend] = typeof(Here), [Screen.Problem] = typeof(Problem),
         [Screen.Ready] = typeof(Ready), [Screen.Countdown] = typeof(Countdown), [Screen.Playing] = typeof(Playing), [Screen.PlayingAlone] = typeof(PlayingAlone),
@@ -81,7 +81,7 @@ internal sealed partial class MainWindow : Window
 
         var m = _shell.Model;
         ConnectionNote.Text = m.ConnectionText;
-        ConnectionNote.Kind = !m.Pinged ? NoteKind.Wait : m.ConnectionGood ? NoteKind.Good : NoteKind.Bad;
+        ConnectionNote.Kind = !m.Looked ? NoteKind.Wait : m.ConnectionGood ? NoteKind.Good : NoteKind.Bad;
         GameNote.Text = !m.Looked ? L.T("Looking for the game") : m.GameFolder != null ? L.T("Game found") : L.T("Game not found");
         GameNote.Kind = !m.Looked ? NoteKind.Wait : m.GameFolder != null ? NoteKind.Good : NoteKind.Bad;
 

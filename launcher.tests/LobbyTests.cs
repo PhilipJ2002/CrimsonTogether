@@ -38,12 +38,12 @@ internal static class LobbyTests
         check(guest.Lobby.State == LobbyState.Off && !guest.Lobby.StartTogether(), "closed at first");
         guest.Lobby.StopCountdown();
         guest.Lobby.Close();
-        guest.Lobby.Open(RoomCode.Format(code).ToLowerInvariant(), host: false);  // as somebody pastes it
+        guest.Open(RoomCode.Format(code).ToLowerInvariant(), host: false);  // as somebody pastes it
         check(guest.Lobby.State == LobbyState.Connecting, "connecting first");
         check(await Until(() => guest.Lobby.State == LobbyState.Waiting, 1000) && guest.Lobby.Friend == null, "a guest that comes first waits");
 
         using var host = new Player(relay.Address, "Rowan");
-        host.Lobby.Open(code, host: true);
+        host.Open(code, host: true);
         check(await Until(() => Both(host, guest, l => l.State == LobbyState.Together), 3500), "the waiting guest gets in by itself");
         check(host.Lobby.Friend == guest.Lobby.Mine && guest.Lobby.Friend == host.Lobby.Mine, "each sees what the other says of itself");
 
@@ -77,7 +77,7 @@ internal static class LobbyTests
         guest.Lobby.Close();
         check(guest.Lobby.State == LobbyState.Off && guest.Lobby.Friend == null, "closed");
         check(await Until(() => host.Lobby.State == LobbyState.Waiting && host.Lobby.Friend == null, 500), "leaving shows at once");
-        guest.Lobby.Open(code, host: false);
+        guest.Open(code, host: false);
         check(await Until(() => Both(host, guest, l => l.State == LobbyState.Together), 1000), "back at once after leaving");
         await Task.Delay(300);
         check(guest.Toughness.Count == 2, "an old toughness is not offered again");
@@ -222,7 +222,7 @@ internal static class LobbyTests
         using var again = new Player(relay.Address, "Mika2");
         bool alarm = false;
         again.Lobby.Changed += () => alarm |= again.Lobby.State == LobbyState.CodeInUse;
-        again.Lobby.Open(pair.Code, host: false);
+        again.Open(pair.Code, host: false);
         check(await Until(() => pair.Host.Lobby.Friend?.Name == "Mika2" && again.Lobby.Friend != null, 5500), "the restarted launcher is in again");
         check(!alarm, "no false alarm");
         check(pair.Host.Lobby.StartTogether() && await Until(() => pair.Host.Starts == 1 && again.Starts == 1, 7000), "and can start");
@@ -235,7 +235,7 @@ internal static class LobbyTests
         using var relay = new FakeRelay();
         using var pair = await Pair.Meet(relay.Address);
         using var second = new Player(relay.Address, "Second");
-        second.Lobby.Open(pair.Code, host: false);
+        second.Open(pair.Code, host: false);
         relay.CutOff = relay.Who(pair.Code, host: false);
         check(await Until(() => pair.Host.Lobby.Friend?.Name == "Second", 7000), "the second gets the place of a silent one");
         relay.CutOff = null;
@@ -268,8 +268,8 @@ internal static class LobbyTests
         // No relay at all, and an address that is none: said so, no exception, no hurry.
         using var none = new Player("127.0.0.1:" + FreePort(), "Rowan");
         using var nonsense = new Player("not an address", "Rowan");
-        none.Lobby.Open(RoomCode.New(), host: true);
-        nonsense.Lobby.Open(RoomCode.New(), host: true);
+        none.Open(RoomCode.New(), host: true);
+        nonsense.Open(RoomCode.New(), host: true);
 
         using var relay = new FakeRelay();
         using var pair = await Pair.Meet(relay.Address);
@@ -292,8 +292,8 @@ internal static class LobbyTests
         using var pair = await Pair.Meet(relay.Address);
         using var host2 = new Player(relay.Address, "Other");
         using var guest2 = new Player(relay.Address, "Third");
-        host2.Lobby.Open(pair.Code, host: true);
-        guest2.Lobby.Open(pair.Code, host: false);
+        host2.Open(pair.Code, host: true);
+        guest2.Open(pair.Code, host: false);
         check(await Until(() => Both(host2, guest2, l => l.State == LobbyState.CodeInUse), 8500), "a second host or guest is told");
         check(pair.Host.Lobby.Friend?.Name == "Mika" && pair.Guest.Lobby.Friend?.Name == "Rowan", "the two in the lobby are not disturbed");
         pair.Dispose();
@@ -318,9 +318,9 @@ internal static class LobbyTests
         using var host = new Player(relay.Address, "Rowan");
         using var guest = new Player(relay.Address, "Mika");
         relay.Lost = (frame, _) => frame[4] == 2;
-        host.Lobby.Open(code, host: true);
+        host.Open(code, host: true);
         await Until(() => host.Lobby.State == LobbyState.Waiting, 1000);
-        guest.Lobby.Open(code, host: false);
+        guest.Open(code, host: false);
         await Until(() => guest.Lobby.State == LobbyState.Waiting, 1000);
         void Play(IEnumerable<(byte[] Frame, bool FromHost)> frames, bool toHost) { foreach (var o in frames) relay.Inject(code, toHost, o.Frame); }
         Play(old.Where(o => !o.FromHost), toHost: true);
@@ -351,7 +351,7 @@ internal static class LobbyTests
         guest.Lobby.Close();
         await Until(() => late.Count == 2, 500);
         relay.Lost = null;
-        guest.Lobby.Open(code, host: false);
+        guest.Open(code, host: false);
         await Until(() => guest.Lobby.State == LobbyState.Together, 3000);
         await Task.Delay(300);
         host.Changes = 0;
@@ -367,7 +367,7 @@ internal static class LobbyTests
         using var relay = new FakeRelay();
         var code = RoomCode.New();
         using var host = new Player(relay.Address, "Rowan");
-        host.Lobby.Open(code, host: true);
+        host.Open(code, host: true);
         await Until(() => host.Lobby.State == LobbyState.Waiting, 1000);
 
         var id = SHA256.HashData(Encoding.ASCII.GetBytes("cdmp-lobby-v1" + code))[..8];
@@ -418,7 +418,7 @@ internal static class LobbyTests
     private static async Task RealRelay(Action<bool, string> check)
     {
         // <work>\<copy>\launcher.tests\bin\Release\net10.0-windows\win-x64 -> <work>\main\build\bin\RelWithDebInfo
-        var exe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\build\bin\RelWithDebInfo\cdmp_relay.exe"));
+        var exe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\build\bin\RelWithDebInfo\CrimsonTogetherRelay.exe"));
         if (!File.Exists(exe))
         {
             Console.WriteLine($"skipped: the lobby against the real relay (no {exe})");
@@ -432,7 +432,7 @@ internal static class LobbyTests
             using var pair = await Pair.Meet("localhost:" + port, 6000);
             check(pair.Host.Lobby.State == LobbyState.Together, "they meet");
             using var other = new Player("127.0.0.1:" + port, "Other");
-            other.Lobby.Open(pair.Code, host: true);
+            other.Open(pair.Code, host: true);
             check(pair.Host.Lobby.StartTogether() && await Until(() => pair.Host.Starts == 1 && pair.Guest.Starts == 1, 7000), "they start together");
             check(await Until(() => other.Lobby.State == LobbyState.CodeInUse, 3000), "a second host is told");
             other.Lobby.Close();
@@ -444,7 +444,7 @@ internal static class LobbyTests
             check(await Until(() => pair.Host.Lobby.Friend?.PingMs == 55 && pair.Guest.Lobby.State == LobbyState.Together, 9000), "together after a restart of the relay program");
             pair.Guest.Lobby.Close();
             check(await Until(() => pair.Host.Lobby.State == LobbyState.Waiting, 500), "leaving shows at once");
-            pair.Guest.Lobby.Open(pair.Code, host: false);
+            pair.Guest.Open(pair.Code, host: false);
             check(await Until(() => Both(pair.Host, pair.Guest, l => l.State == LobbyState.Together), 1000), "and coming back");
         }
         finally
@@ -486,7 +486,7 @@ internal static class LobbyTests
         return JsonNode.Parse(plain)!;
     }
 
-    private static int FreePort()
+    internal static int FreePort()
     {
         using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         return ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
@@ -495,6 +495,7 @@ internal static class LobbyTests
     private sealed class Player : IDisposable
     {
         public readonly Lobby Lobby;
+        private readonly string _relay;
         public volatile int Starts, Changes;
         public long StartedAt;
         public readonly ConcurrentQueue<string> Toughness = new();
@@ -502,13 +503,15 @@ internal static class LobbyTests
 
         public Player(string relay, string name)
         {
-            Lobby = new Lobby(relay, new LobbyInfo(name, "0.7.0", "0.6.0", "0123456789ABCDEF", 0x6B07E5E9, 24, true, "1.5", true, true, GameRun.Closed));
+            _relay = relay;
+            Lobby = new Lobby(new LobbyInfo(name, "0.7.0", "0.6.0", "0123456789ABCDEF", 0x6B07E5E9, 24, true, "1.5", true, true, GameRun.Closed));
             // The events come one after the other, so plain counters do.
             Lobby.Changed += () => { Changes++; if (Lobby.CountdownSeconds is { } s) Seconds.Enqueue(s); };
             Lobby.StartGame += () => { StartedAt = Environment.TickCount64; Starts++; };
             Lobby.ToughnessReceived += Toughness.Enqueue;
         }
 
+        public void Open(string code, bool host) => Lobby.Open(_relay, code, host);
         public void Dispose() => Lobby.Dispose();
     }
 
@@ -520,8 +523,8 @@ internal static class LobbyTests
         public static async Task<Pair> Meet(string relay, int ms = 5000, string? code = null)
         {
             var pair = new Pair(code ?? RoomCode.New(), new Player(relay, "Rowan"), new Player(relay, "Mika"));
-            pair.Host.Lobby.Open(pair.Code, host: true);
-            pair.Guest.Lobby.Open(pair.Code, host: false);
+            pair.Host.Open(pair.Code, host: true);
+            pair.Guest.Open(pair.Code, host: false);
             if (!await Until(() => Both(pair.Host, pair.Guest, l => l.State == LobbyState.Together), ms)) throw new TimeoutException("the two never met");
             return pair;
         }

@@ -100,15 +100,16 @@ internal static class ModelTests
         var ran = new List<ProcessStartInfo>();
         string? steamHas = null;
         bool gameRuns = false;
+        int? answers = null;  // in so many ms, the relay
         int changed = 0, onOtherThread = 0, uiThread = Environment.CurrentManagedThreadId;
         Model Make(Settings? s = null)
         {
             s ??= new Settings { Name = "Rowan", GameDir = root };
-            // Set here for every model: the defaults are the real relay and the real server.
-            (s.Relay, s.Language) = ("no address", "en");
+            s.Language = "en";
             var m = new Model(s)
             {
                 FindGame = () => steamHas, GameRuns = () => gameRuns, Run = ran.Add,
+                FindLines = () => [Scene.Vpn, Scene.HomeNet], Ping = _ => Task.FromResult(answers), OwnRelay = null,
                 GameCheckEvery = TimeSpan.FromMilliseconds(20), GameStartsWithin = TimeSpan.FromSeconds(20),
             };
             m.Changed += () => { changed++; if (Environment.CurrentManagedThreadId != uiThread) onOtherThread++; };
@@ -159,7 +160,7 @@ internal static class ModelTests
         check((await first).Ok && (await m.StartAsync()).Ok && ran.Count == 1 && ran[0].FileName == "steam://rungameid/3321460", "model: the game is started once, through Steam");
         check(m.ModState == ModState.Installed && File.ReadAllBytes(InGame("CrimsonTogether.asi")).SequenceEqual(Mod.Payload("payload.CrimsonTogether.asi")), "model: Start puts in our mod");
         check(IniValue("overlay", "language") == "en" && IniValue("net", "ban_list") == "mine.txt" && IniValue("coop", "delay_ms") == "450", "model: always English, player's own settings kept");
-        check(IniValue("net", "role") == "host" && IniValue("relay", "room") == RoomCode.Format(m.LobbyCode!) && File.Exists(InGame("CrimsonTogether.ini.before-launcher")), "model: role, code and the first CrimsonTogether.ini's copy");
+        check(IniValue("net", "role") == "host" && IniValue("relay", "server") == $"127.0.0.1:{OwnRelay.Port}" && IniValue("relay", "room") == RoomCode.Format(m.LobbyCode!) && File.Exists(InGame("CrimsonTogether.ini.before-launcher")), "model: role, code and the first CrimsonTogether.ini's copy");
 
         // What the friend sees of the game: starting, running, closed.
         await Until(() => m.GameRun == GameRun.Starting);
@@ -239,30 +240,38 @@ internal static class ModelTests
         check(!m.Join("hello") && m.Settings.Host, "model: no code, no change of role");
         m.Settings.Host = false;
         said = await m.StartAsync();
-        check(m.LobbyCode == null && !said.Ok && said.Text.Contains("code"), "model: no start as guest without a code");
+        check(m.LobbyCode == null && !said.Ok && said.Text.Contains("invite"), "model: no start as guest without an invite");
         var friend = Make();
+        await friend.RefreshAsync();
+        check(friend.Invite.EndsWith($": {RoomCode.Format(friend.LobbyCode!)} {Scene.Address}"), $"model: the invite has code and address ({friend.Invite})");
+        check(!m.Join(RoomCode.Format(friend.LobbyCode!)) && m.CodeHint(friend.LobbyCode!) is (null, var missing) && missing.StartsWith("No address in it."), "model: a code without an address is not enough, and it is said");
         check(m.Join(friend.Invite) && !m.Settings.Host && m.LobbyCode == friend.LobbyCode && m.CodeHint(friend.Invite).Good == true, "model: a pasted invite is enough to join");
-        check(!friend.Join(friend.Invite) && friend.Settings.Host && friend.CodeHint(friend.Invite) is (false, var own) && own.Contains("your own code"), "model: nobody joins their own lobby");
-        check(m.CodeHint(" ") is (null, "16 letters and numbers") && m.CodeHint("4k7q-m2xp 9tbd") is (null, "12 of 16 signs"), "model: how much of a code is there");
-        check((await m.StartAsync()).Ok && IniValue("net", "role") == "guest" && IniValue("relay", "room") == RoomCode.Format(friend.LobbyCode!), "model: joins with that code");
+        check(!friend.Join(friend.Invite) && friend.Settings.Host && friend.CodeHint(friend.Invite) is (false, var own) && own.Contains("your own invite"), "model: nobody joins their own lobby");
+        check(m.CodeHint(" ") is (null, "The whole message, as your friend sent it") && m.CodeHint("4k7q-m2xp 9tbd") is (null, "12 of 16 signs"), "model: how much of a code is there");
+        check((await m.StartAsync()).Ok && IniValue("net", "role") == "guest" && IniValue("relay", "server") == $"{Scene.Address}:{OwnRelay.Port}" && IniValue("relay", "room") == RoomCode.Format(friend.LobbyCode!), "model: joins with that code, at the friend's address");
         friend.Met("Mika=\n" + new string('x', 5000));
-        check(friend.Settings.FriendName == "Mika" + new string('x', 20) && friend.Settings.FriendHasCode, "model: the friend's name is cleaned, and they have the code");
+        check(friend.Settings.FriendName == "Mika" + new string('x', 20) && friend.FriendHasInvite, "model: the friend's name is cleaned, and they have the invite");
         friend.Met("Mika");
+        friend.Settings.SentAddress = "26.9.9.9";
+        check(!friend.FriendHasInvite, "model: with another address the friend needs a new invite");
         friend.NewCode();
         check(friend.Settings is { FriendName: "Mika", FriendHasCode: false } && Settings.Load() is { FriendName: "Mika", Host: true }, "model: the friend is remembered, a new code is new to them");
         // "Play with Mika" must never lead to somebody else: another code is another friend until we meet.
-        check(friend.Join(RoomCode.Format(friend.Settings.JoinCode = RoomCode.New())) && friend.Settings.FriendName == "Mika", "model: the same code keeps the friend");
-        check(friend.Join(RoomCode.New()) && friend.Settings is { FriendName: "", FriendHasCode: false }, "model: another code forgets who was behind the old one");
+        check(friend.Join(RoomCode.Format(friend.Settings.JoinCode = RoomCode.New()) + " 26.1.2.3") && friend.Settings.FriendName == "Mika", "model: the same code keeps the friend");
+        check(friend.Join(RoomCode.New() + " 26.1.2.3") && friend.Settings is { FriendName: "", FriendHasCode: false }, "model: another code forgets who was behind the old one");
         friend.Host();
         check(!friend.UseToughness("9\r\nshare_story=1") && friend.UseToughness("2") && friend.Settings.EnemyHpScale == "2", "model: only a toughness we offer is taken");
-        check(friend.Info(false) is { Name: "Rowan", LauncherVersion: "0.6.1", ShareStory: false, EnemyHpScale: "2", Voice: true, Ready: false, PingMs: null } info
+        check(friend.Info(false) is { Name: "Rowan", LauncherVersion: "0.6.2", ShareStory: false, EnemyHpScale: "2", Voice: true, Ready: false, PingMs: null } info
               && info.ModVersion == Mod.EmbeddedVersion()!.ToString() && info.ModId.Length == 16
               && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Mod.Payload("payload.CrimsonTogether.asi"))).StartsWith(info.ModId, StringComparison.OrdinalIgnoreCase), "model: what the friend's launcher is told");
 
         // Connection, public games, help.
-        check(m.ConnectionText == "Checking the connection", "model: connection not measured yet");
+        check(m is { ConnectionGood: true, ConnectionText: "Radmin VPN found" } && Make().ConnectionText == "Checking the connection", "model: a way to the friend, not measured yet");
         await m.PingAsync();
-        check(!m.ConnectionGood && m.ConnectionText == "No answer from the connection", "model: no answer from the relay");
+        check(!m.ConnectionGood && m.ConnectionText == "The friend's PC does not answer", "model: no answer from the friend's PC");
+        answers = 30;
+        await m.PingAsync();
+        check(m is { ConnectionGood: true, ConnectionText: "Connection good" }, "model: the way to the friend is good");
         File.Delete(InGame("CrimsonTogether.ini"));
         File.WriteAllText(InGame("dinput8.dll"), "another mod");
         File.WriteAllText(InGame("winmm.dll"), "another mod");
@@ -275,6 +284,9 @@ internal static class ModelTests
         var zip = Path.Combine(root, "zip", "diag.zip");
         ran.Clear();
         check((await m.MakeDiagnoseZipAsync(zip)).Ok && File.Exists(zip) && ran.Single().Arguments.Contains(zip), "model: the zip is made and shown");
+        using (var z = System.IO.Compression.ZipFile.OpenRead(zip))
+        using (var r = new StreamReader(z.GetEntry("versions.txt")!.Open()))
+            check(r.ReadToEnd() is var told && told.Contains("Connection: guest, networks: Radmin VPN, Home network, relay on the host's PC: answers in 30 ms") && !told.Contains("26."), "model: and says what the way to the friend is like");
         check(m.ShowLauncherFile().Ok && ran[^1].FileName == "explorer.exe" && ran[^1].Arguments.Contains(Environment.ProcessPath!), "model: the launcher's own file is shown");
         m.Run = _ => throw new System.ComponentModel.Win32Exception(2);
         check(m.Open(Model.GuideUrl) is { Ok: false, Text.Length: > 0 }, "model: a page that doesn't open is said, not thrown");
@@ -294,7 +306,7 @@ internal static class ModelTests
         check(good.All(c => c is { Fine: true, Blocks: false, Who: Actor.Nobody, Action: CheckAction.None, Text: "" }) && good.Select(c => c.Kind).SequenceEqual(Enum.GetValues<CheckKind>()), "checks: all good, in order");
         check(good.Select(c => c.Short).SequenceEqual(["0.6.0", "1.0.0.4090", "Good", "Not shared", "Tougher", "On"]) && good.All(c => c.Coin == Coin.Full), "checks: their words");
         check(good.Select(LobbyChecks.ForBoth).SequenceEqual(["0.6.0 on both PCs", "1.0.0.4090 on both PCs", "Good for both", "Not shared", "Tougher for both", "On for both"]), "checks: their words on Ready");
-        check(LobbyChecks.Compare(rowan, null, true) is var half && half.All(c => c is { Fine: true, Coin: Coin.Half }) && half.Select(c => c.Short).SequenceEqual(["0.6.0", "1.0.0.4090", "Good", "Not shared", "Tougher", "On"]), "checks: my half while nobody is here");
+        check(LobbyChecks.Compare(rowan, null, true) is var half && half.All(c => c is { Fine: true, Coin: Coin.Half }) && half.Select(c => c.Short).SequenceEqual(["0.6.0", "1.0.0.4090", "Ready", "Not shared", "Tougher", "On"]), "checks: my half while nobody is here");
 
         // The mod: the newer side sends its launcher file; the host does when only the build differs.
         var older = mika with { ModVersion = "0.5.9", ModId = "bbbbbbbbbbbbbbbb" };
@@ -322,7 +334,9 @@ internal static class ModelTests
         check(One(CheckKind.Voice, rowan, mika with { Voice = false }) is { Fine: false, Blocks: false, Short: "Only you", Action: CheckAction.TurnMyVoiceOff }, "checks: voice chat needs both");
         // A long name stands only under its medallion.
         check(One(CheckKind.Mod, rowan, older with { Name = "Alexandria Winterbourne" }) is { Title: "Your friend has an older mod." } far && far.Text.StartsWith("Send your friend "), "checks: no long name in a sentence");
-        check(One(CheckKind.Connection, rowan, mika with { PingMs = 400 }) is { Fine: false, Blocks: false, Short: "Slow for Mika" } && One(CheckKind.Connection, rowan with { PingMs = null }, mika) is { Fine: false, Text: "" }, "checks: a slow or unknown connection");
+        // Only the guest measures: the host's own value never counts.
+        check(One(CheckKind.Connection, rowan, mika with { PingMs = 400 }) is { Fine: false, Blocks: false, Short: "Slow" } slow && slow.Text.Contains("400 ms") && One(CheckKind.Connection, mika with { PingMs = 400 }, rowan, false) == slow
+              && One(CheckKind.Connection, rowan, mika with { PingMs = null }) is { Fine: false, Text: "" }, "checks: a slow or unknown connection, the same on both screens");
 
         // Whatever the two tell each other, their screens fit together: same verdict, and never both waiting for the other.
         LobbyInfo[] any = [.. from mod in new[] { ("0.6.0", "a"), ("0.6.0", "b"), ("0.5.0", "c"), ("?", "d") } from game in new uint[] { 0, Old, Now, New }

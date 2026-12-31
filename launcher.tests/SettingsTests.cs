@@ -9,8 +9,8 @@ internal static partial class WindowTests
     private static void SettingsScreens(Action<bool, string> check)
     {
         var a = Open(then: s => { s.Lobby(s.Mika, ready: true); s.Shell.Show(Screen.Coop); });
-        Shots.Setting<CheckBox>(a, "HorseCopy").IsChecked = true;
-        check(Settings.Load().HorseCopy && a.Shell.Ready, "settings: a switch saves at once, and ready stays when only I see it");
+        Shots.Setting<CheckBox>(a, "HorseCopy").IsChecked = false;
+        check(!Settings.Load().HorseCopy && a.Shell.Ready, "settings: a switch saves at once, and ready stays when only I see it");
         foreach (var name in new[] { "ShareStory", "Voice" })
         {
             Scene.Wait(a.Shell.ReadyAsync());

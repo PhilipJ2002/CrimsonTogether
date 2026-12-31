@@ -25,14 +25,14 @@ internal sealed partial class Home : UserControl
         Welcome.Text = _shell.YouShort is { } you ? L.F("Welcome back, {0}", you) : L.T("Welcome back");
         if (s.Host)
         {
-            // After "New code" the friend has an old one: then only the first half of the sentence is true.
-            (Again.Title, Again.Note) = (L.T("Open the lobby"), s.FriendHasCode ? L.F("You host, as last time. {0} needs no new code.", _shell.FriendStart) : L.T("You get a code to send to your friend."));
-            (Instead.Title, Instead.Note) = (L.T("Join a friend instead"), L.T("Your friend hosts and gives you a code."));
+            // After "New code" or in another network the friend has an old one: then only the first half of the sentence is true.
+            (Again.Title, Again.Note) = (L.T("Open the lobby"), _shell.Model.FriendHasInvite ? L.F("You host, as last time. {0} needs no new invite.", _shell.FriendStart) : L.T("You get an invite to send to your friend."));
+            (Instead.Title, Instead.Note) = (L.T("Join a friend instead"), L.T("Your friend hosts and sends you an invite."));
         }
         else
         {
-            (Again.Title, Again.Note) = (L.F("Join {0} again", _shell.FriendShort), L.T("No code needed."));
-            (Instead.Title, Instead.Note) = (L.T("Host instead"), L.T("You get a code to send to your friend."));
+            (Again.Title, Again.Note) = (L.F("Join {0} again", _shell.FriendShort), s.JoinAddress != null ? L.T("No invite needed.") : L.T("You need a new invite."));
+            (Instead.Title, Instead.Note) = (L.T("Host instead"), L.T("You get an invite to send to your friend."));
         }
         var choices = string.Join(" ", s.EnemyHpScale switch { "1" => L.T("Normal enemies."), "2" => L.T("Much tougher enemies."), _ => L.T("Tougher enemies.") },
             s.ShareStory ? L.T("Quests shared.") : L.T("Quests not shared."), s.Voice ? L.T("Voice chat on.") : L.T("Voice chat off."));

@@ -18,8 +18,8 @@ internal sealed partial class HomeFirst : UserControl
         (Welcome.Text, Title.Text) = (L.T("Welcome"), L.T("Play with a friend"));
         (NameLabel.Text, Wrong.Text) = (L.T("Your name"), L.T("Please enter a name."));
         AutomationProperties.SetName(NameField, NameLabel.Text);
-        (HostRow.Title, HostRow.Note) = (L.T("Host a game"), L.T("You get a code to send to your friend."));
-        (JoinRow.Title, JoinRow.Note) = (L.T("Join a friend"), L.T("Your friend sends you a code."));
+        (HostRow.Title, HostRow.Note) = (L.T("Host a game"), L.T("You get an invite to send to your friend."));
+        (JoinRow.Title, JoinRow.Note) = (L.T("Join a friend"), L.T("Your friend sends you an invite."));
         NotSure.Text = L.T("Not sure? The one who is less far in the story should host.");
         shell.PropertyChanged += (_, _) => Update();
         Update();

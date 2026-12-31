@@ -5,8 +5,8 @@
 // ReviveReq{player, 0, 1, 0, 1}: type 0 where they fell, 30 % health, and the
 // last 1 = free (without it the server takes a revival item from them, or
 // refuses when they have none). That 1 is read from the exe; the evening of
-// 12-31 proved the 0, so a second try in the same death sends that. Never
-// once they started their own checkpoint revive (two revives at once left a
+// 12-31 proved the 0, so the tries of one death take turns: free, item, free...
+// Never while their own checkpoint revive runs (two revives at once left a
 // player with no HUD) or while loading.
 //
 // That request alone does not end the game's own death scene, which then
@@ -55,6 +55,7 @@ inline constexpr float kRangeM = 3.5f;         // from their copy
 inline constexpr uint32_t kSettleMs = 1500;    // let the death screen open first
 inline constexpr uint32_t kResendMs = 5000;    // a reviver may try again after this
 inline constexpr uint32_t kAnswerMs = 4000;    // our ReviveReq was answered by now, or dropped unsent (3 s)
+inline constexpr uint32_t kOwnReviveMs = 60000;  // a respawn with its loading screen is over by now; 13 s seen
 
 // The side that died.
 struct DeadSide {
@@ -62,6 +63,7 @@ struct DeadSide {
     uint32_t seq = 0;          // our deaths this session
     uint32_t dead_ms = 0;
     bool self_reviving = false;  // we started our own checkpoint revive
+    uint32_t self_ms = 0;        // and when
     bool loading_seen = false;   // the loading screen of that revive, or of a save, came
     bool revive_sent = false;    // we sent the ReviveReq for this death
     bool by_friend = false;      // and the other player asked for it
@@ -75,9 +77,11 @@ struct DeadSide {
         return seq;
     }
     void on_up() { dead = false; }
-    void on_self_revive() {
-        if (dead) self_reviving = true;
+    void on_self_revive(uint32_t now_ms) {
+        if (dead) self_reviving = true, self_ms = now_ms;
     }
+    // It still runs. One the server refused, or that never came, does not keep them down for good.
+    bool self_runs(uint32_t now_ms) const { return dead && self_reviving && now_ms - self_ms < kOwnReviveMs; }
     // A save loaded from the death screen brings no ReviveAck: once in the world again we are up.
     bool loaded(bool loading, bool in_world) {
         if (!dead || !self_reviving) return false;
@@ -86,7 +90,7 @@ struct DeadSide {
     }
     // A Revive from the other player: true = send the ReviveReq now (never two at once).
     bool accept(uint32_t for_seq, uint32_t now_ms, bool loading) {
-        if (!dead || self_reviving || loading || for_seq != seq) return false;
+        if (!dead || self_runs(now_ms) || loading || for_seq != seq) return false;
         if (now_ms - dead_ms < kSettleMs || waiting(now_ms)) return false;
         sent(now_ms);
         return by_friend = true;
@@ -94,6 +98,7 @@ struct DeadSide {
     bool waiting(uint32_t now_ms) const { return dead && revive_sent && now_ms - sent_ms < kAnswerMs; }
     void sent(uint32_t now_ms) {
         revive_sent = true;
+        self_reviving = false;  // given up
         sent_ms = now_ms;
     }
 };
@@ -161,7 +166,8 @@ struct Scene {
 // Nobody stays stuck. Dead: when the game offers no way up for a while, its own respawn is asked for (Respawn,
 // what the button "revive point" does), and if that does not come either, they get up where they lie (GetUp, the
 // request a friend's revive makes; twice, in its two forms). No more than that a death, never while the game's own screen waits for a choice or a
-// loading runs; a player who holds the button is believed over what we read. Alive again: whatever is left of the
+// loading runs; a player who presses and holds the button is believed over what we read (one still held from before
+// the death, over the friend who lay there, asks for nothing). Alive again: whatever is left of the
 // death scene is ended (EndScene: nothing happens if the game did that itself), and if HUD and menu are still
 // hidden, its UI phase is switched off (CloseScreen).
 struct Rescue {
@@ -171,13 +177,14 @@ struct Rescue {
     static constexpr uint32_t kOpeningMs = 30000;    // its choices come after 15 s at the latest
     static constexpr uint32_t kPressedMs = 6000;     // a choice fades out and is sent within 2 s
     static constexpr uint32_t kHereMs = 10000;       // the server answered in 30 ms
-    static constexpr uint32_t kLoadingMs = 40000;    // a respawn with a loading screen; 13 s seen
+    static constexpr uint32_t kLoadingMs = kOwnReviveMs;
     static constexpr uint32_t kAskAfterMs = 3000;    // a hold counts from this long after the death
     static constexpr uint32_t kAskOfferedMs = 6000;  // and takes this long while the game's screen seems to work
     static constexpr uint32_t kAskGapMs = 5000;      // between two that were asked for
     static constexpr uint32_t kUpMs = 500;           // up by our request: the game leaves the scene on
     static constexpr uint32_t kOwnUpMs = 4000;       // up by the game's own way: it ends the scene itself
     static constexpr uint32_t kUpPendingMs = 8000;   // or this long while the game still says it revives
+    static constexpr uint32_t kSureMs = 1000;
     static constexpr uint32_t kCloseGapMs = 1000;
     static constexpr int kCloseTries = 4;            // EndScene twice, then CloseScreen
 
@@ -187,7 +194,8 @@ struct Rescue {
     int acts = 0;      // this death
     bool scene = false;  // the death scene of one of our deaths may still be on
     int closes = 0;
-    bool ours = false;   // our own ReviveReq was sent for this death (the caller sets it)
+    int asked = 0;       // our own ReviveReqs for this death (the caller counts them)
+    bool let_go = false;  // the button was up once since the death
 
     // `s` with dead set when either the game's memory or its messages say so; `busy` = a loading runs or a revive
     // was sent just now; `held` = the revive button is down.
@@ -199,14 +207,17 @@ struct Rescue {
             (dead ? dead_ms : up_ms) = now_ms;
             bad = -1, acts = 0, closes = 0, held_ms = 0;
             scene |= dead;
-            if (dead) ours = false;
+            if (dead) asked = 0, let_go = false;
         }
+        let_go |= !held;
         if (busy) {
             bad = -1, held_ms = 0, up_ms = now_ms;
             return Act::None;
         }
-        return dead ? step_dead(s, held, dt, now_ms) : step_up(s, now_ms);
+        return dead ? step_dead(s, held && let_go, dt, now_ms) : step_up(s, now_ms);
     }
+    // The game has shown us alive for a moment now, outside of a loading.
+    bool surely_up(uint32_t now_ms) const { return !dead && now_ms - up_ms >= kSureMs; }
     // Nothing the game shows lets them get up, as far as we can tell: time to tell them about the button.
     bool no_way_up(const Scene& s, uint32_t now_ms) const {
         return dead && now_ms - dead_ms >= kNoWayUpMs && s.pending == kNoType &&
@@ -243,7 +254,7 @@ private:
         return can_ask ? Act::Respawn : Act::GetUp;
     }
     Act step_up(const Scene& s, uint32_t now_ms) {
-        const uint32_t wait = s.pending != kNoType ? kUpPendingMs : ours ? kUpMs : kOwnUpMs;
+        const uint32_t wait = s.pending != kNoType ? kUpPendingMs : asked ? kUpMs : kOwnUpMs;
         if (!scene || now_ms - up_ms < wait) return Act::None;
         // Ending a stage can start one that waited behind it, so look a moment longer.
         if (closes && !s.over && now_ms - act_ms >= 2 * kCloseGapMs) scene = false;

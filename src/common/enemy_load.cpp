@@ -257,6 +257,29 @@ const std::vector<uint8_t>& solo_party() {
     return solo;
 }
 
+// The first list of the Skill component (4090: reader exe+0x21AD390): 03 04 FF FF FF FF | u32 n | n x {u32 key,
+// 4 x u32} | 4 x u32 | u32 | u32 | u16 FFFF. In 2976 an entry was the key alone: with only that gone, the game could
+// not unpack any of 9 copies (31 Dec).
+int strip_docked(std::vector<uint8_t>& load) {
+    static const uint8_t kHead[6] = {0x03, 0x04, 0xFF, 0xFF, 0xFF, 0xFF};
+    constexpr size_t kEntry = 20, kToMark = 24;
+    for (size_t i = 5; i + 14 <= load.size(); ++i) {
+        if (std::memcmp(load.data() + i, kHead, sizeof kHead) != 0) continue;
+        const uint32_t n = u32_at(load.data() + i + 6);
+        const size_t first = i + 10;
+        if (n < 1 || n > 8 || !net::keys::is_game_world_key(u32_at(load.data() + first))) continue;
+        const size_t end = first + n * kEntry;
+        if (end + kToMark + 2 > load.size() || load[end + kToMark] != 0xFF || load[end + kToMark + 1] != 0xFF) return -1;
+        for (size_t at = first; at < end; at += kEntry) {
+            if (!net::keys::is_game_world_key(u32_at(load.data() + at))) return -1;
+        }
+        std::memset(load.data() + i + 6, 0, 4);
+        load.erase(load.begin() + static_cast<ptrdiff_t>(first), load.begin() + static_cast<ptrdiff_t>(end));
+        return static_cast<int>(n);
+    }
+    return 0;
+}
+
 std::optional<OriginAt> origin_at(std::span<const uint8_t> load) {
     const auto t0 = find_t0(load);
     if (!t0) return std::nullopt;
@@ -291,6 +314,7 @@ float flat_distance(const proto::Vec3& a, const proto::Vec3& b) {
 
 bool is_table_hostile_faction(uint32_t faction) { return sorted_has(tables_2976::kHostileFactions, faction); }
 bool is_excluded_variant(uint32_t variant) { return sorted_has(tables_2976::kExcludedVariants, variant); }
+bool may_learn_faction(uint32_t faction) { return faction > std::end(tables_2976::kHostileFactions)[-1]; }
 int origin_class(uint32_t hash) {
     if (sorted_has(tables_2976::kAllowedOrigins, hash)) return 1;
     if (sorted_has(tables_2976::kCautionOrigins, hash)) return 2;

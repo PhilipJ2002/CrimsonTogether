@@ -287,13 +287,14 @@ private:
     std::deque<uint64_t> all_;
 };
 
-// On the GUEST: the copies that the game put in their places and those it did not. False from the first one of those
-// that makes them the most: our own enemies are not worth hiding for them.
+// On the GUEST: the copies that the game put in their places and those it did not. False once at least kMinLost were
+// lost and they are the most: our own enemies are not worth hiding for them. (Ours comes back for each lost one.)
 struct CopyTrust {
+    static constexpr int kMinLost = 3;
     int placed = 0, lost = 0;
     bool note(bool ok) {
         ++(ok ? placed : lost);
-        return lost <= placed;
+        return lost < kMinLost || lost <= placed;
     }
 };
 

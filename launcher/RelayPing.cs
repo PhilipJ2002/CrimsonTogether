@@ -9,8 +9,8 @@ namespace Cdmp.Launcher;
 /// <summary>
 /// Round trip to the relay without joining anything. It sends a guest Join for a random room id that nobody
 /// hosts. The relay answers JoinAck "nobody is hosting this room" and keeps no room or slot for it
-/// (RelayCore::join in src/common/relay.cpp), so the live relay needs no change for this. A random 64-bit id
-/// never matches a real room (those are hashes of room codes).
+/// (RelayCore::join in src/common/relay.cpp). A random 64-bit id never matches a real room (those are hashes of
+/// room codes).
 /// </summary>
 internal static class RelayPing
 {
@@ -69,7 +69,7 @@ internal static class RelayPing
         catch (Exception e) when (e is SocketException or OperationCanceledException or ArgumentException) { return null; }
     }
 
-    /// <summary>"ip:port" or "host:port" (Settings.Relay) to an endpoint, or null.</summary>
+    /// <summary>"ip:port" or "host:port" (Model.Relay) to an endpoint, or null.</summary>
     private static async Task<IPEndPoint?> ResolveAsync(string relay, CancellationToken ct)
     {
         if (IPEndPoint.TryParse(relay, out var ep) && ep.Port != 0) return ep;

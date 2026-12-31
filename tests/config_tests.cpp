@@ -24,7 +24,7 @@ static cdmp::Config check(const fs::path& ini) {
     const cdmp::Config c = cdmp::load_config(ini.wstring());
     const std::string file = ini.string();
     CHECK(!c.coop_share_story, file);
-    CHECK(!c.coop_horse_wanted, file);  // the same as in the launcher
+    CHECK(c.coop_horse_wanted, file);  // the same as in the launcher
     return c;
 }
 

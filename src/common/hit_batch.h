@@ -13,8 +13,11 @@
 //     1, a projectile, 24 B: u32 owner | u32 index | u32 ProjectileInfo key | u8 | u32 a | u8 b | u32 shooter | u8
 //     2: nothing. 3, 10 B: u8 | u32 | u16 | u16
 //   DoFrameEventReq: u8 4 | u32 attacker | ... | +0x1FB accessor [0x1F7] | tag and data | target entries
-//   AttackTargetAck: u32 target | u32 attacker | u8 flags | ... | +0x71 target position [0x69] |
-//     +0x8B hit point [0x83] | ... | +0xC3 the accessor of its DoFrameEventReq, to the end [0xBB]
+//   AttackTargetAck: u32 target | u32 attacker | u8 flags | ... | +0x2D vec3 push (world direction) | ... |
+//     +0x68 f32 angle the blow came from, seen from the target | ... | +0x71 target position [0x69] |
+//     +0x7D vec3 (meaning unknown) | ... | +0x8B hit point, where the attack was [0x83] |
+//     +0x97 vec3 where it came from | +0xA3 quat its rotation | ... |
+//     +0xC3 the accessor of its DoFrameEventReq, to the end [0xBB]
 //   ApplyActionRestrictionAck, 69 B [77]: u32 target | ... | +0x14 u64 delay | +0x1C u32 instance [0x24] | ... |
 //     +0x2C u32 restriction [0x34] | +0x30 u32 attack hash [0x38] | +0x3C u8 slot type [0x44] | +0x41 u32 source [0x49]
 //   ApplyBuffAck, 77 B: u32 holder | u32 buff | ... | +0x14 u32 instance | +0x18 u32 source | +0x1C u32 holder |
@@ -28,6 +31,7 @@
 #include <deque>
 #include <iterator>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -43,6 +47,22 @@ using Bytes = std::vector<uint8_t>;
 inline constexpr size_t kFrameAccessor = 0x1FB;
 inline constexpr size_t kFrameHead = 0x20A;  // no target entry starts before
 inline constexpr size_t kAtaTargetPos = 0x71, kAtaPoint = 0x8B, kAtaAccessor = 0xC3;
+inline constexpr size_t kAtaPush = 0x2D, kAtaAngle = 0x68, kAtaHit2 = 0x7D, kAtaOrigin = 0x97, kAtaRot = 0xA3;
+// The finishing hits of the mod.
+// The collision of a captured native kill (105149, t = 495.8); with our player
+// as its owner it takes 7 HP and the death counts as a normal one (live test X2:
+// motive 8, skill XP, loot; pieza4-botin-reaccion.md, pendiente-recompensas-progreso.md).
+// Its hit (AttackTargetAck 8710E690, no restriction) makes the enemy die
+// thrown away (18136804 -> 03A4E5C8 -> 4F69D6A0).
+inline constexpr uint32_t kCollisionProjectile = 0xF2EE2678;
+// The player's usual arrow: enemies die of it the common way (5B636249) in 26 of
+// 32 kills, still a normal kill (muerte-realista.md, 448 deaths). As a finisher it
+// did not kill in any logged kill on 4090, so it only delayed the death. [coop] finish_arrow.
+inline constexpr uint32_t kArrowProjectile = 0xF653A168;
+// GuestHit byte 12, beside the accessor type (0..3): the sender's blows with that attack stagger.
+inline constexpr uint8_t kGuestStaggers = 0x80;
+// Stagger is all or nothing per attack (pieza4-capturas.md §2.3: P(AAR) is ~binary).
+inline bool mostly_staggers(uint32_t blows, uint32_t staggers) { return blows >= 2 && staggers * 10 >= blows * 8; }
 inline constexpr size_t kAarSize = 69, kAarDelay = 0x14, kAarInstance = 0x1C, kAarRestriction = 0x2C,
                         kAarSlotType = 0x3C, kAarSource = 0x41;
 inline constexpr size_t kBuffSize = 77, kBuffId = 0x04, kBuffInstance = 0x14, kBuffSource = 0x18, kBuffHolder = 0x1C,
@@ -171,6 +191,72 @@ inline std::optional<Reaction> read_reaction(const Bytes& ev) {
         r.buff.assign(aar + kAarSize, ev.end());
     }
     return r;
+}
+
+// ---- which way a blow goes
+// The heading of a rotation as the game computes it (of its +Z axis).
+inline float yaw_of(const proto::Quat& q) {
+    return std::atan2(2 * (q.x * q.z + q.y * q.w), 1 - 2 * (q.x * q.x + q.y * q.y));
+}
+
+inline proto::Vec3 vec3_at(const Bytes& b, size_t at) {
+    proto::Vec3 v;
+    std::memcpy(&v, b.data() + at, sizeof v);
+    return v;
+}
+
+// A learnt AttackTargetAck moved to the enemy at `at`: its points are from another place.
+inline void place_hit(Bytes& ata, const proto::Vec3& at) {
+    if (!is_attack_target(ata.data(), ata.size()) || !finite_vec3(ata, kAtaTargetPos) || !std::isfinite(at.x) ||
+        !std::isfinite(at.y) || !std::isfinite(at.z)) {
+        return;
+    }
+    const proto::Vec3 old = vec3_at(ata, kAtaTargetPos), now{at.x, at.y + 1, at.z};
+    put(ata, kAtaTargetPos, now);
+    // Moved only if it is a point by the old one: it may be a direction.
+    proto::Vec3 p = vec3_at(ata, kAtaHit2);
+    if (std::hypot(p.x - old.x, p.y - old.y, p.z - old.z) < 5.f) {  // NaN and infinity fail too
+        p.x += now.x - old.x, p.y += now.y - old.y, p.z += now.z - old.z;
+        put(ata, kAtaHit2, p);
+    }
+}
+
+// Turns an AttackTargetAck into one of a blow from `from` on an enemy at `at`: push, angle,
+// rotation and the attacker's side, the latter relative to the message's own target position.
+// False: nothing written.
+inline bool aim(Bytes& ata, const proto::Vec3& from, const proto::Vec3& at,
+                const std::optional<proto::Quat>& target_rot) {
+    const float dx = at.x - from.x, dz = at.z - from.z, len = std::hypot(dx, dz);
+    if (!is_attack_target(ata.data(), ata.size()) || !(len > 0.05f && len < 100.f) || !std::isfinite(at.y - from.y) ||
+        !finite_vec3(ata, kAtaTargetPos)) {
+        return false;
+    }
+    proto::Vec3 push = vec3_at(ata, kAtaPush);
+    // shortcut: an attack that pulls will push; read the template's sign if one shows up.
+    if (const float h = std::hypot(push.x, push.z); h < 1000.f) {  // NaN and infinity fail too
+        push.x = dx / len * h, push.z = dz / len * h;
+        put(ata, kAtaPush, push);
+    }
+    if (target_rot) {
+        put(ata, kAtaAngle,
+            std::remainder(std::atan2(dx, dz) - yaw_of(*target_rot), 2 * std::numbers::pi_v<float>));
+    }
+    // The game's forward is -Z.
+    const float half = std::atan2(-dx, -dz) / 2;
+    put(ata, kAtaRot, proto::Quat{0, std::sin(half), 0, std::cos(half)});
+    const proto::Vec3 hit = vec3_at(ata, kAtaTargetPos);
+    const proto::Vec3 attacker{hit.x - dx, hit.y + (from.y - at.y), hit.z - dz};
+    put(ata, kAtaPoint, attacker);
+    put(ata, kAtaOrigin, attacker);
+    return true;
+}
+
+// The target of an AttackTargetAck that answers a finishing hit of `own`, our player; else 0.
+inline uint32_t finisher_target(const uint8_t* p, size_t n, uint32_t own) {
+    if (!own || !is_attack_target(p, n) || p[kAtaAccessor] != 1) return 0;
+    const uint32_t projectile = u32_at(p + kAtaAccessor + 9);
+    if (projectile != kCollisionProjectile && projectile != kArrowProjectile) return 0;
+    return u32_at(p + 4) == own ? u32_at(p) : 0;
 }
 
 // ---- a blow waits for the playout delay of the copy that gives it, so it lands when its swing does on screen.

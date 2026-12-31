@@ -16,7 +16,7 @@ internal enum LobbyState
     Waiting,
     /// <summary>The friend is here: <see cref="Lobby.Friend"/> is set.</summary>
     Together,
-    /// <summary>The relay does not answer (offline, firewall, relay down). Goes on trying by itself.</summary>
+    /// <summary>The relay on the host's PC does not answer (lobby not open there, firewall, no network). Goes on trying by itself.</summary>
     NoAnswer,
     /// <summary>My place is taken: for a host somebody else hosts with this code, for a guest somebody else joined with it. Goes on trying by itself.</summary>
     CodeInUse,
@@ -37,9 +37,8 @@ internal enum LobbyState
 /// the host. The host alone decides: with the promise in hand both start, without it nobody does. What is left: a
 /// connection that dies around zero, before the guest has heard of that decision, starts only the host.
 /// </remarks>
-/// <param name="relay">Settings.Relay, "host:port".</param>
 /// <param name="mine">What the friend sees of me first; change it later through <see cref="Mine"/>.</param>
-internal sealed class Lobby(string relay, LobbyInfo mine) : IDisposable
+internal sealed class Lobby(LobbyInfo mine) : IDisposable
 {
     private const int SendMs = 2000, FastMs = 200;  // the state goes out this often: normally / around a countdown
     private const int SilentMs = 6000, GoneMs = 8000;  // the relay / the friend said nothing for this long
@@ -134,7 +133,8 @@ internal sealed class Lobby(string relay, LobbyInfo mine) : IDisposable
     }
 
     /// <summary>Goes into the lobby of this room code (any spelling RoomCode.Normalize takes) and stays, whatever the network does, until <see cref="Close"/>. Leaves the lobby it was in.</summary>
-    public void Open(string code, bool host)
+    /// <param name="relay">Model.Relay, "host:port".</param>
+    public void Open(string relay, string code, bool host)
     {
         code = RoomCode.Normalize(code) ?? throw new ArgumentException("not a room code", nameof(code));
         lock (_gate)

@@ -22,21 +22,26 @@ void test_revive() {
         CHECK(d.accept(1, 5000 + rv::kResendMs, false));       // it never went in: their next try counts
         d.on_up();
         d.on_dead(10000);
-        d.on_self_revive();
+        d.on_self_revive(12000);
         CHECK(!d.accept(2, 15000, false));               // own checkpoint revive started
+        CHECK(!d.accept(2, 12000 + rv::kOwnReviveMs - 1, false));
+        CHECK(d.accept(2, 12000 + rv::kOwnReviveMs, false) && !d.self_reviving);  // it never came: the friend's counts
+        d.on_self_revive(80000);
+        d.sent(81000);                                   // the watchdog gave it up
+        CHECK(!d.self_runs(81000) && d.accept(2, 81000 + rv::kAnswerMs, false));
     }
     {   // a save loaded from the death screen: up once its loading screen is over and we are in the world
         rv::DeadSide d;
         d.on_dead(1000);
         CHECK(!d.loaded(true, true) && !d.loaded(false, true));  // not ours: nothing of ours started it
-        d.on_self_revive();
+        d.on_self_revive(2000);
         CHECK(!d.loaded(false, true));                   // not begun yet
         CHECK(!d.loaded(true, true) && !d.loaded(false, false));
         CHECK(d.loaded(false, true));
         d.on_up();
         CHECK(!d.loaded(false, true));
         d.on_dead(60000);
-        d.on_self_revive();
+        d.on_self_revive(61000);
         CHECK(!d.loaded(false, true));                   // the next death waits for its own
     }
     {   // reviver: range, hold 3 s, hitch cap, resend gap
@@ -72,6 +77,10 @@ void test_rescue() {
         bool busy = false, held = false;
         std::vector<std::pair<Act, uint32_t>> did;  // and how long after the last mark
         uint32_t mark = 0;
+        void press() {
+            run(10);
+            held = true;
+        }
         void run(uint32_t ms) {
             for (uint32_t end = t + ms; t < end; t += 10) {
                 if (const Act a = r.step(s, busy, held, t); a != Act::None) did.push_back({a, t - mark});
@@ -184,7 +193,7 @@ void test_rescue() {
         CHECK((m.acts() == Acts{Act::Respawn, Act::GetUp}));
         m = fresh;
         m.die(Screen::Unknown);
-        m.held = true;
+        m.press();
         m.run(R::kAskAfterMs + rv::kHoldMs + 100);
         m.held = false;  // asked once, nothing came: the rest without them
         m.run(R::kNoScreenMs + 100);
@@ -192,25 +201,49 @@ void test_rescue() {
         m = fresh;
         m.die(Screen::Unknown);
         m.s.valid = false;
-        m.held = true;  // held since before the death: counts from 3 s after it
-        m.run(R::kAskAfterMs + rv::kHoldMs - 100);
+        m.press();
+        m.run(R::kAskAfterMs + rv::kHoldMs - 110);
         CHECK(m.did.empty());
         m.run(200);
         CHECK((m.acts() == Acts{Act::GetUp}));
         m = fresh;
+        m.held = true;  // over the friend who lies there
+        m.die(Screen::Opening);
+        m.run(20000);
+        CHECK(m.did.empty());  // still the same press: it asks for nothing
+        m.held = false;
+        m.press();
+        m.run(rv::kHoldMs + 100);
+        CHECK((m.acts() == Acts{Act::Respawn}));
+        m = fresh;
         m.die(Screen::Offered);
-        m.held = true;
-        m.run(R::kAskAfterMs + R::kAskOfferedMs - 100);
+        m.press();
+        m.run(R::kAskAfterMs + R::kAskOfferedMs - 110);
         CHECK(m.did.empty() && !m.r.no_way_up(m.s, m.t));  // the same button confirms on the game's screen
         m.run(200);
         CHECK((m.acts() == Acts{Act::Respawn}));
+    }
+    {   // a death that the game shows no more: up, but not at the first look, nor in a loading
+        Sim m = fresh;
+        m.die(Screen::None);
+        m.run(1000);
+        CHECK(!m.r.surely_up(m.t));
+        m.up(false);
+        m.run(R::kSureMs - 100);
+        CHECK(!m.r.surely_up(m.t));
+        m.busy = true;
+        m.run(5000);
+        CHECK(!m.r.surely_up(m.t));
+        m.busy = false;
+        m.run(R::kSureMs + 100);
+        CHECK(m.r.surely_up(m.t));
     }
     {   // up by a revive of ours: the scene the game left on is ended within 2 s, else switched off
         Sim m = fresh;
         for (int death = 0; death < 3; ++death) {
             m.die(Screen::Offered);
             m.run(5000);
-            m.r.ours = true;
+            m.r.asked = 1;
             m.up(true);
             m.run(600);
             CHECK((m.acts() == Acts{Act::EndScene}));
@@ -220,21 +253,21 @@ void test_rescue() {
         }
         m.die(Screen::Offered);
         m.run(5000);
-        m.r.ours = true;
+        m.r.asked = 1;
         m.up(true);
         m.run(60000);
         CHECK((m.acts() == Acts{Act::EndScene, Act::EndScene, Act::CloseScreen, Act::CloseScreen}));
         CHECK(m.did[2].second < 3000);
         m.die(Screen::None);  // and the next death is looked after all the same
-        CHECK(!m.r.ours || m.r.step(m.s, false, false, m.t) == Act::None);
+        CHECK(m.r.step(m.s, false, false, m.t) == Act::None);
         m.run(R::kNoScreenMs + 100);
-        CHECK((m.acts() == Acts{Act::Respawn}) && !m.r.ours);
+        CHECK((m.acts() == Acts{Act::Respawn}) && !m.r.asked);
     }
     {   // down again before the scene was ended: nothing of the last death goes on
         Sim m = fresh;
         m.die(Screen::Offered);
         m.run(5000);
-        m.r.ours = true;
+        m.r.asked = 1;
         m.up(true);
         m.run(600);
         m.die(Screen::Offered);

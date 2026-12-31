@@ -23,6 +23,7 @@ namespace cdmp::net {
 bool menu_pause_install(bool keep_world);
 void menu_pause_set_active(bool on);   // co-op connected
 bool menu_pause_installed();
+bool menu_open();                      // one that slows the world (inventory, map...), kept running or not. Any thread
 
 // Our own player's death as the game shows it, read every 100 ms; !valid when that is longer than a second ago or
 // our character cannot be read. Any thread.

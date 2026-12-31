@@ -4,14 +4,9 @@ using Cdmp.Launcher;
 // The player's own settings file is never read or written here.
 var home = Path.Combine(Path.GetTempPath(), "CrimsonTogether_launcher_home_" + Guid.NewGuid().ToString("N"));
 Settings.FilePath = Path.Combine(home, "launcher.json");
-
-if (args.Length == 1 && args[0] == "--relay-ping")
-{
-    // Pings the real relay (network; not part of the normal run). A guest Join for a random room: the relay keeps no state.
-    var rp = RelayPing.MeasureAsync(Settings.DefaultRelay).GetAwaiter().GetResult();
-    Console.WriteLine(rp is { } n ? $"relay {Settings.DefaultRelay}: {n} ms" : $"relay {Settings.DefaultRelay}: no answer");
-    return rp == null ? 1 : 0;
-}
+// Nor is Windows' firewall asked or made to ask: a relay of the tests is only there for this PC.
+(OwnRelay.Port, OwnRelay.More, OwnRelay.FirewallRules) = (LobbyTests.FreePort(), "--loopback", () => []);
+Game.Running = () => false;
 
 if (args.Length >= 3 && args[0] == "--shots")
 {
@@ -21,6 +16,19 @@ if (args.Length >= 3 && args[0] == "--shots")
 }
 
 int failures = 0;
+if (args.Length == 2 && args[0] == "--evening")
+{
+    // Only the two players' evening, with a picture of every step in the folder.
+    ModelTests.OnWindowThread(async () =>
+    {
+        Shots.Prepare(message => Check(false, message));
+        await WindowTests.EveningAsync(Check, Directory.CreateDirectory(args[1]).FullName);
+    });
+    if (Directory.Exists(home)) Directory.Delete(home, true);
+    Console.WriteLine(failures == 0 ? "The evening went well" : $"{failures} failed");
+    return failures;
+}
+
 void Check(bool ok, string what)
 {
     if (ok) return;
@@ -163,15 +171,19 @@ Check(Mod.IsNewer(new Version(0, 0, 1), null) && !Mod.IsNewer(null, new Version(
 // Co-op settings (0.6.13): the mod's defaults, written into the ini a Start writes; CrimsonTogether.user.ini still wins.
 {
     var st = new Settings();
-    Check(st.Voice && st.VoiceKey == 0x05 && st.PartnerRevive && st.NoMenuPause && st.EnemyHpScale == "1.5" && !st.HorseCopy, "co-op settings: defaults = the mod's");
+    Check(st.Voice && st.VoiceKey == 0x05 && st.PartnerRevive && st.NoMenuPause && st.EnemyHpScale == "1.5" && st.HorseCopy, "co-op settings: defaults = the mod's");
     var built = CoopSettings.Apply("[coop]" + Environment.NewLine + "save_backup=1" + Environment.NewLine + "", st);
     Check(Ini.Get(built, "voice", "ptt_key") == "5" && Ini.Get(built, "coop", "enemy_hp_scale") == "1.5"
           && Ini.Get(built, "coop", "partner_revive") == "1" && Ini.Get(built, "coop", "save_backup") == "1"
-          && Ini.Get(built, "coop", "horse") == "0", "co-op settings: written into the ini");
-    st.Voice = false; st.EnemyHpScale = "2"; st.VoiceKey = 0x14; st.HorseCopy = true;
+          && Ini.Get(built, "coop", "horse") == "1", "co-op settings: written into the ini");
+    st.Voice = false; st.EnemyHpScale = "2"; st.VoiceKey = 0x14; st.HorseCopy = false;
     built = CoopSettings.Apply(built, st);
     Check(Ini.Get(built, "voice", "enabled") == "0" && Ini.Get(built, "voice", "ptt_key") == "20" && Ini.Get(built, "coop", "enemy_hp_scale") == "2"
-          && Ini.Get(built, "coop", "horse") == "1", "co-op settings: changed values replace the old ones");
+          && Ini.Get(built, "coop", "horse") == "0", "co-op settings: changed values replace the old ones");
+    // Every launcher up to 0.6.0 wrote "HorseCopy": false, nobody's choice: the horse is on after an update, and stays off once switched off.
+    Check(System.Text.Json.JsonSerializer.Deserialize<Settings>("""{"HorseCopy": false}""")!.HorseCopy
+          && !System.Text.Json.JsonSerializer.Deserialize<Settings>(System.Text.Json.JsonSerializer.Serialize(st))!.HorseCopy,
+          "co-op settings: the horse is on after an update, a choice made since is kept");
     var merged = Ini.Merge(built, null, "[coop]" + Environment.NewLine + "enemy_hp_scale=1" + Environment.NewLine + "");
     Check(Ini.Get(merged, "coop", "enemy_hp_scale") == "1", "co-op settings: CrimsonTogether.user.ini still overrides");
     Check(CoopSettings.VoiceKeys.Any(k => k.Vk == st.VoiceKey) && CoopSettings.Toughness.Any(t => t.Value == "1.5"), "co-op settings: offered choices");
@@ -194,8 +206,8 @@ Check(Mod.IsNewer(new Version(0, 0, 1), null) && !Mod.IsNewer(null, new Version(
                       $"share story: only the box decides what a Start writes (on: {on}, host: {asHost})");
         }
     }
-    var before = System.Text.Json.JsonSerializer.Deserialize<Settings>("""{"Name": "Rowan", "HorseCopy": true}""")!;
-    Check(!before.ShareStory && before.HorseCopy, "share story: off in a settings file from before it, the other choices kept");
+    var before = System.Text.Json.JsonSerializer.Deserialize<Settings>("""{"Name": "Rowan", "Voice": false}""")!;
+    Check(!before.ShareStory && !before.Voice, "share story: off in a settings file from before it, the other choices kept");
 }
 {
     // The asi's version resource; any other build, even one with a higher number, makes way for ours.
@@ -306,7 +318,7 @@ Check(Uri.TryCreate(Model.GuideUrl, UriKind.Absolute, out var u) && u.Scheme == 
     const string log1 = "[14:37:56] Config: player 'Rowan', peer 127.0.0.1:37015\r\n" +
                         "[14:38:14] Session: connected to peer 'Tester2'\r\n" +
                         "Mod file: C:\\Users\\rowana\\Games\\Crimson Desert\\bin64\\CrimsonTogether.asi on DESKTOP-TEST\r\n" +
-                        "steam 76561198000000009 lobby 76561198000000001, peer 203.0.113.7:37015 relay 66.51.99.113:37020\r\n" +
+                        "steam 76561198000000009 lobby 76561198000000001, peer 203.0.113.7:37015 relay 26.5.17.203:37020\r\n" +
                         "game 1.0.0.3850 launcher v1.2.3.4 mod 0.5.38 room=01AB-CDEF-GHJK-MNPQ\r\n" +
                         "Rowanfan is not Rowan\r\n";
     an.Learn(log1);
@@ -316,8 +328,8 @@ Check(Uri.TryCreate(Model.GuideUrl, UriKind.Absolute, out var u) && u.Scheme == 
     Check(c1.Contains("Rowanfan is not <player1>"), "anon: whole words only");
     Check(!c1.Contains("rowana") && c1.Contains("C:\\Users\\<user>\\Games") && !c1.Contains("DESKTOP-TEST") && c1.Contains("<pc>"), "anon: Windows user + PC name");
     Check(c1.Contains("steam <steamid1> lobby <steamid2>") && c2.Contains("steam <steamid1>"), "anon: Steam ids, same number in every file");
-    Check(c1.Contains("peer <ip1>:37015") && c2.Contains("from <ip1>") && c1.Contains("127.0.0.1:37015") && c1.Contains("relay 66.51.99.113:37020"),
-          "anon: IPs numbered, loopback + public relay kept");
+    Check(c1.Contains("peer <ip1>:37015") && c2.Contains("from <ip1>") && c1.Contains("127.0.0.1:37015") && c1.Contains("relay <ip2>:37020"),
+          "anon: IPs numbered, the friend's in the VPN too, loopback kept");
     Check(c1.Contains("game 1.0.0.3850") && c1.Contains("launcher v1.2.3.4") && c1.Contains("mod 0.5.38"), "anon: version numbers untouched");
     Check(!c1.Contains("01AB-CDEF-GHJK-MNPQ") && c2.Contains("'<player2>'"), "anon: room code removed; numbering stable");
 
@@ -343,7 +355,7 @@ Check(Uri.TryCreate(Model.GuideUrl, UriKind.Absolute, out var u) && u.Scheme == 
     File.WriteAllText(Path.Combine(odir, "CrimsonTogether.1.log"), "previous session: connected to peer 'Tester2' from 203.0.113.7\r\n");
     File.WriteAllText(Path.Combine(odir, "CrimsonTogether.ini"), "[general]\r\nplayer_name=Rowan\r\n[relay]\r\nroom=01AB-CDEF-GHJK-MNPQ\r\n");
     File.AppendAllText(Path.Combine(odir, "CrimsonTogether.log"), "Mika is in another area\r\n");
-    new Settings { Name = "\uae40\ucca0\uc218", FriendName = "Mika", HostCode = "01ABCDEFGHJKMNPQ", JoinCode = "ZZZZCDEFGHJKMNPQ",
+    new Settings { Name = "\uae40\ucca0\uc218", FriendName = "Mika", HostCode = "01ABCDEFGHJKMNPQ", JoinCode = "ZZZZCDEFGHJKMNPQ", JoinAddress = "26.5.17.203", SentAddress = "26.5.17.204",
                    GameDir = @"C:\Users\kim77\Games", HorseCopy = true }.Save();
     var zipPath = Path.Combine(odir, "out", "diag.zip");
     List<string> inZip;
@@ -359,8 +371,8 @@ Check(Uri.TryCreate(Model.GuideUrl, UriKind.Absolute, out var u) && u.Scheme == 
         Check(!all.Contains("Rowan'") && !all.Contains("player_name=Rowan") && !all.Contains("Tester2") && !all.Contains("76561198000000009")
               && !all.Contains("203.0.113.7") && !all.Contains("01AB-CDEF-GHJK-MNPQ") && !all.Contains("rowana") && !all.Contains("DESKTOP-TEST"),
               "diagnose: nothing personal in any file");
-        Check(new[] { "Mika", "01ABCDEFGHJKMNPQ", "ZZZZCDEFGHJKMNPQ", "kim77", "\\uAE40" }.FirstOrDefault(x => all.Contains(x, StringComparison.OrdinalIgnoreCase)) is null
-              && Entry("launcher.json").Contains("\"HorseCopy\": true"), "diagnose: the launcher's settings without names, codes and folders");
+        Check(new[] { "Mika", "01ABCDEFGHJKMNPQ", "ZZZZCDEFGHJKMNPQ", "kim77", "\\uAE40", "26.5.17" }.FirstOrDefault(x => all.Contains(x, StringComparison.OrdinalIgnoreCase)) is null
+              && Entry("launcher.json").Contains("\"ShowHorse\": true"), "diagnose: the launcher's settings without names, codes, addresses and folders");
         Check(Entry("CrimsonTogether.1.log").Contains("'<player2>'") && Entry("CrimsonTogether.log").Contains("peer '<player2>'"), "diagnose: same numbering across files");
         Check(Entry("versions.txt").Contains("Launcher: 9.9.9") && Entry("versions.txt").Contains(Game.SupportedBuild)
               && Entry("other-mods.txt").Contains("stamina.asi"), "diagnose: versions + other mods");
@@ -375,8 +387,8 @@ Check(Uri.TryCreate(Model.GuideUrl, UriKind.Absolute, out var u) && u.Scheme == 
         new Settings { Name = "New" }.Save();
         Check(new StreamReader(reader).ReadToEnd().Contains("01ABCDEFGHJKMNPQ") && Settings.Load().Name == "New", "settings: the old file stays whole until the new one is");
     }
-    File.WriteAllText(Settings.FilePath, """{"Name": null, "Relay": null}""");
-    Check(Settings.Load() is { Name: not null, Relay: Settings.DefaultRelay }, "settings: a damaged file never stops the launcher");
+    File.WriteAllText(Settings.FilePath, """{"Name": null, "HostCode": null, "Relay": "1.2.3.4:37020"}""");
+    Check(Settings.Load() is { Name: not null } && new Model().Relay == $"127.0.0.1:{OwnRelay.Port}", "settings: a damaged file never stops the launcher, and the server of an older one is forgotten");
     File.Delete(Settings.FilePath);
 
     // Languages: English is the key and the fallback; every table row has both translations, placeholders kept.
@@ -396,6 +408,7 @@ Check(Uri.TryCreate(Model.GuideUrl, UriKind.Absolute, out var u) && u.Scheme == 
     L.Use("en");
 }
 
+LineTests.Run(Check);
 ModelTests.Run(Check);
 BadPcTests.Run(Check);
 LobbyTests.Run(Check);

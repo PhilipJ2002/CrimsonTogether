@@ -13,9 +13,13 @@ internal sealed class Scene
 {
     public readonly Settings Settings = new()
     {
-        Name = "Rowan", FriendName = "Mika", FriendHasCode = true, HostCode = RoomCode.Normalize("4K7Q-M2XP-9TBD-3RNW"), Relay = "no address", Language = "en",
+        Name = "Rowan", FriendName = "Mika", FriendHasCode = true, HostCode = RoomCode.Normalize("4K7Q-M2XP-9TBD-3RNW"), SentAddress = Address, ToldFirewall = true, Language = "en",
     };
+    public const string Address = "26.5.17.203";
+    public static readonly Line Vpn = new(LineKind.Radmin, System.Net.IPAddress.Parse(Address), 8), HomeNet = new(LineKind.Home, System.Net.IPAddress.Parse("192.168.1.20"), 24);
     public bool GameThere = true, GameRuns;
+    public IReadOnlyList<Line> Lines = [Vpn, HomeNet];
+    public int? PingMs = 41;
     public Shell Shell = null!;
     /// <summary>The window, for a click or a text the state cannot say: Find&lt;TextBox&gt;(window, "Code").</summary>
     public MainWindow Window = null!;
@@ -27,6 +31,7 @@ internal sealed class Scene
     public void Lobby(LobbyInfo? friend = null, bool ready = false, int? seconds = null)
     {
         Shell.Hear(friend == null ? LobbyState.Waiting : LobbyState.Together, friend, null);
+        if (!Shell.IsHost) Wait(Shell.Model.PingAsync());
         if (ready) Wait(Shell.ReadyAsync());
         if (seconds != null) Shell.Hear(LobbyState.Together, friend, seconds);
     }
@@ -115,8 +120,8 @@ internal static partial class Shots
         {
             FindGame = () => scene.GameThere ? game : null, GameRuns = () => scene.GameRuns,
             Run = _ => { }, GameCheckEvery = TimeSpan.FromMilliseconds(20),
+            FindLines = () => scene.Lines, Ping = _ => Task.FromResult(scene.PingMs), OwnRelay = null, RelayAt = "no address",
         };
-        (model.PingMs, model.Pinged) = (41, true);
         Scene.Wait(model.RefreshAsync());
         scene.Shell = new Shell(model, new DiscordStatus("", ""));
         scene.Window = new MainWindow(scene.Shell);
@@ -135,7 +140,13 @@ internal static partial class Shots
             root.UpdateLayout();
             Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
         }
-        var picture = new RenderTargetBitmap((int)Math.Ceiling(width * scale), (int)Math.Ceiling(height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+        Draw(root, scale, file);
+    }
+
+    /// <summary>What is there now, as large as it is.</summary>
+    internal static void Draw(FrameworkElement root, double scale, string file)
+    {
+        var picture = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * scale), (int)Math.Ceiling(root.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
         picture.Render(root);
         var png = new PngBitmapEncoder { Frames = { BitmapFrame.Create(picture) } };
         using var to = File.Create(file);

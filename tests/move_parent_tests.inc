@@ -57,7 +57,11 @@ void test_move_parent() {
     }
     const float world[3] = {-12414.2f, 350.4f, -14488.5f};
     const float on_horse[3] = {0.0f, 1.6f, -0.2f};
-    {   // Rider on a horse that is not here: Path.local = world, no parent, Path.world zero.
+    const float turn[4] = {0.0f, 0.3409f, 0.0f, 0.9401f};
+    auto shows = [](const std::vector<uint8_t>& v, size_t base, const float at[3]) {
+        return std::memcmp(v.data() + base + mp::kShownPos, at, 12) == 0;
+    };
+    {   // Rider on a horse that is not here: Path.local = world, no parent, and shown there.
         auto v = make_movedata(0x8B, world, on_horse, true);
         CHECK(mp::has_parent(v, 0x8B));
         CHECK(mp::flatten(v, 0x8B, nullptr));
@@ -68,14 +72,24 @@ void test_move_parent() {
         CHECK(l[0] == world[0] && l[1] == world[1] && l[2] == world[2]);
         CHECK(s[0] == 1.0f && s[2] == 1.0f);
         CHECK(std::memcmp(v.data() + 0x8B + mp::kLocalRot, v.data() + 0x8B + mp::kWorldRot, 16) == 0);
-        CHECK(v[0x8B + mp::kPathWorld] == 0 && v[0x8B + mp::kEnd - 1] == 0 && v[0x8B + mp::kEnd] == 0x33);
+        CHECK(shows(v, 0x8B, world) &&
+              std::memcmp(v.data() + 0x8B + mp::kShownRot, v.data() + 0x8B + mp::kWorldRot, 16) == 0);
+        CHECK(v[0x8B + mp::kPathWorld] == 0 && v[0x8B + mp::kEnd] == 0x33);
+    }
+    {   // A horse's Move made from its rider's (Path.local is the horse), a seated player's from their last walking one.
+        for (const bool parent : {true, false}) {
+            auto v = make_movedata(0, on_horse, world, parent);
+            CHECK(mp::place(v, 0, world, turn) && !mp::has_parent(v, 0) && shows(v, 0, world));
+            CHECK(std::memcmp(v.data() + mp::kShownRot, turn, 16) == 0);
+            CHECK(std::memcmp(v.data() + mp::kWorldPos, world, 12) == 0);
+        }
     }
     {   // Enemy grabbed by the player: its world position is relative too; the last real one stands in.
         const float rel[3] = {0.0f, -0.1f, -0.9f};
         auto v = make_movedata(0, rel, rel, true);
         CHECK(mp::flatten(v, 0, world));
         const auto p = mp::world_pos(v, 0);
-        CHECK(p && (*p)[0] == world[0] && (*p)[2] == world[2]);
+        CHECK(p && (*p)[0] == world[0] && (*p)[2] == world[2] && shows(v, 0, world));
     }
     {   // No parent, at the origin: fixed only with a real last position.
         const float zero[3] = {0.0f, 0.0f, 0.0f};
@@ -85,13 +99,13 @@ void test_move_parent() {
         CHECK(mp::fix_origin(v, 0, world));
         float l[3];
         std::memcpy(l, v.data() + mp::kLocalPos, 12);
-        CHECK(l[0] == world[0]);
+        CHECK(l[0] == world[0] && shows(v, 0, world));
         auto w = make_movedata(0, world, world, false);
         CHECK(!mp::fix_origin(w, 0, world));  // a real position stays
     }
     {   // Too short: untouched.
         std::vector<uint8_t> v(0x40, 0xFF);
-        CHECK(!mp::flatten(v, 0, nullptr));
+        CHECK(!mp::flatten(v, 0, nullptr) && !mp::fix_origin(v, 0, world) && !mp::place(v, 0, world, turn));
         CHECK(!mp::has_parent(v, 0));
     }
     // 0.5.94: ride-follow reload backoff after reloads that end at the map origin.

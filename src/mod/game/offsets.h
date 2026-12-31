@@ -304,7 +304,8 @@ struct RelayedAck {
 // comes many times a second) are NOT relayed. With the right ids in 0.5.36 they reached
 // the copy for the first time on 3850, and in the first pair (a player, 12-06) all 5
 // copy freezes (+3DC 1, copy at the origin) came right after bursts of 2376 / 2883.
-// Only the reliable rows (buff on/off, death, revive, appearance, rope hook) go across.
+// Only the reliable rows (buff on/off, death, revive, appearance, rope hook) go across; of
+// 2800, the few that change the look (common/fx_state.h clean_element).
 inline constexpr bool kRelayStateAcks = false;
 inline constexpr RelayedAck kRelayedAcks[] = {
     {2352, false, 92, {0x54}},              // VaryHPAck: HP; +0x54 = who caused it
@@ -315,10 +316,12 @@ inline constexpr RelayedAck kRelayedAcks[] = {
     {2316, false, 42, {}},                  // UpdateChangeBuffLevelAck
     {2800, false, 118, {0x26, 0x28}},       // UpdateElementalAck (wet, burning...); source: +0x28 on old
                                             // builds, the 3850 reader has a u32 at +0x26
-    {2664, true, 19, {0x04}},               // NotifyHandleDeadAck: +0 dead (the sender), +4 killer
+    // fields_known for these three: their times and HP look like a key now and then, and a revive that was dropped
+    // for it (both players, 12-31) left the copy dead.
+    {2664, true, 19, {0x04}, true},         // NotifyHandleDeadAck: +0 dead (the sender), +4 killer
     {2813, true, 24, {}},                    // NotifyHandleFatalAck
-    {2326, true, 20, {}},                    // NotifyHandleReviveAck
-    {2563, true, 18, {}},                   // ReviveAck
+    {2326, true, 20, {}, true},              // NotifyHandleReviveAck
+    {2563, true, 18, {}, true},             // ReviveAck
     {2509, true, 279, {}},                  // CharacterCustomizationAck
     // World interactions (interacciones-mundo.md): hooking a tree with the
     // rope. Carries a scene-object id (not an actor key), same on every PC.
@@ -396,6 +399,12 @@ inline constexpr uint32_t kLayer_Chart = 0x118;
 inline constexpr uintptr_t kCopyMotionStep = 0x877D10;
 // 3999: same function, the prologue is compiled as mov rax,rsp + rax-relative saves.
 inline constexpr uint8_t kCopyMotionStepHead[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x68, 0x18, 0x48, 0x89, 0x70, 0x20, 0x57};
+// Starts an action on one layer: (rcx = X, dl = layer), CC = [X+0x88]; called from 0x9CEF05 and 0x9CF011, which
+// ignore what it returns. At 0xBFCC25 it hands the layer's playback on to 0xBFC8E0, which reads [playback+4]
+// (exe+0xBFC914) with no null check: exe+0xBDC6F4 on 3850, "reading 0x4", 12-09, on an enemy's copy that got the
+// idle action. Skipped for our copies while that layer plays nothing.
+inline constexpr uintptr_t kLayerStart = 0xBFCB00;
+inline constexpr uint8_t kLayerStartHead[] = {0x48, 0x8B, 0xC4, 0x44, 0x88, 0x48, 0x20, 0x44, 0x88, 0x40, 0x18, 0x55, 0x53, 0x56, 0x57, 0x41};
 // Third member of that family: bool 0x9F20F0 (rcx = X, actor = [[X+0x60]+8]) reads
 // CC = [[actor+0x68]+0x40], layer [CC+0x88+8*byte [[CC+0x30]+0x1B]], its current action
 // [layer+0x10] and then [current+0xDC] with no null check (tester 2026-12-03 23:10:17:

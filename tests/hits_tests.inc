@@ -348,6 +348,92 @@ void test_hits() {
         CHECK(down.on_its_way(1, 1000) && down.on_its_way(1, 1000 + hb::kLandsMs - 1) && !down.on_its_way(2, 1300));
         CHECK(!down.on_its_way(1, 1000 + hb::kLandsMs) && down.sent.empty());
     }
+    {   // an attack staggers when (nearly) every blow of it did
+        CHECK(hb::mostly_staggers(2, 2) && !hb::mostly_staggers(1, 1));
+        CHECK(hb::mostly_staggers(10, 8) && !hb::mostly_staggers(10, 7));
+    }
+    // ---- which way a blow goes
+    const auto put_v = [](Bytes& b, size_t at, proto::Vec3 v) { hb::put(b, at, v); };
+    const auto near_v = [](const Bytes& b, size_t at, float x, float y, float z) {
+        const auto v = hb::vec3_at(b, at);
+        return std::fabs(v.x - x) < 0.01f && std::fabs(v.y - y) < 0.01f && std::fabs(v.z - z) < 0.01f;
+    };
+    const auto angle_of = [](const Bytes& b) {
+        float a;
+        std::memcpy(&a, b.data() + 0x68, 4);
+        return a;
+    };
+    const auto quat_of = [](const Bytes& b) {
+        proto::Quat q;
+        std::memcpy(&q, b.data() + 0xA3, sizeof q);
+        return q;
+    };
+    for (const uint8_t type : {uint8_t{0}, uint8_t{1}}) {
+        Bytes hit = ata(type, kEnemy, kOwn);
+        put_v(hit, 0x2D, {3, 2, 4});
+        const auto aimed = [&](proto::Vec3 from, proto::Vec3 at, std::optional<proto::Quat> rot) {
+            Bytes b = hit;
+            hb::place_hit(b, at);
+            CHECK(hb::aim(b, from, at, rot));
+            for (size_t i = 0; i < b.size(); ++i) {
+                const bool field = (i >= 0x2D && i < 0x39) || (i >= 0x68 && i < 0x6C) || (i >= 0x71 && i < 0x89) ||
+                                   (i >= 0x8B && i < 0xB3);
+                CHECK(field || b[i] == hit[i]);
+            }
+            return b;
+        };
+        const proto::Quat identity{};
+        Bytes b = aimed({0, 0, 0}, {0, 0, -5}, identity);  // hit from behind
+        CHECK(near_v(b, 0x2D, 0, 2, -5) && near_v(b, 0x8B, 0, 1, 0) && near_v(b, 0x97, 0, 1, 0));
+        CHECK(std::fabs(std::fabs(angle_of(b)) - 3.1416f) < 0.01f);
+        CHECK(std::fabs(quat_of(b).y) < 0.01f && std::fabs(quat_of(b).w - 1) < 0.01f);
+        CHECK(std::fabs(angle_of(aimed({0, 0, 0}, {0, 0, -5}, proto::Quat{0, 1, 0, 0}))) < 0.01f);  // facing it
+        b = aimed({0, 0, 0}, {5, 0, 0}, identity);
+        CHECK(near_v(b, 0x2D, 5, 2, 0) && std::fabs(angle_of(b) - 1.5708f) < 0.01f);
+        CHECK(std::fabs(quat_of(b).y + 0.7071f) < 0.01f && std::fabs(quat_of(b).w - 0.7071f) < 0.01f);
+        b = aimed({0, 0, 0}, {0, 0, 5}, std::nullopt);
+        CHECK(near_v(b, 0x2D, 0, 2, 5) && std::fabs(std::fabs(quat_of(b).y) - 1) < 0.01f);
+        CHECK(std::memcmp(b.data() + 0x68, hit.data() + 0x68, 4) == 0);
+        // The two kills of the evening test.
+        b = aimed({-10682.64f, 557.7f, -4182.10f}, {-10684.0f, 557.7f, -4180.3f}, identity);
+        CHECK(near_v(b, 0x2D, -3.01f, 2, 3.99f) && near_v(b, 0x97, -10682.64f, 558.7f, -4182.10f));
+        b = aimed({-10692.30f, 557.7f, -4176.70f}, {-10695.4f, 557.7f, -4175.2f}, identity);
+        CHECK(near_v(b, 0x2D, -4.50f, 2, 2.18f));
+
+        for (const float x : {0.0f, NAN}) {  // no direction: nothing written
+            Bytes same = hit;
+            CHECK(!hb::aim(same, {x, 0, 0}, {0, 0, 0}, identity) && same == hit);
+        }
+        Bytes less(hit.begin(), hit.end() - 1);
+        const Bytes less0 = less;
+        CHECK(!hb::aim(less, {0, 0, 0}, {5, 0, 0}, identity) && less == less0);
+
+        b = hit;
+        put_v(b, 0x71, {100, 50, 100});
+        const Bytes b0 = b;
+        CHECK(hb::aim(b, {0, 0, 0}, {5, 0, 0}, identity));
+        CHECK(std::equal(b.begin() + 0x71, b.begin() + 0x89, b0.begin() + 0x71));
+        CHECK(near_v(b, 0x8B, 95, 50, 100) && near_v(b, 0x97, 95, 50, 100));
+
+        put_v(b, 0x71, {100, 100, 100}), put_v(b, 0x7D, {101, 100, 100});
+        hb::place_hit(b, {200, 9, 300});
+        CHECK(near_v(b, 0x71, 200, 10, 300) && near_v(b, 0x7D, 201, 10, 300));
+        put_v(b, 0x71, {100, 100, 100}), put_v(b, 0x7D, {0, 0, 1});  // a direction, not a point by it
+        hb::place_hit(b, {200, 9, 300});
+        CHECK(near_v(b, 0x7D, 0, 0, 1));
+    }
+    {   // the answer to a finishing hit of ours, and nothing else
+        for (const uint32_t projectile : {0xF2EE2678u, 0xF653A168u}) {
+            Bytes b = ata(1, kEnemy, kOwn);
+            put32(b, 0xCC, projectile);
+            CHECK(hb::finisher_target(b.data(), b.size(), kOwn) == kEnemy);
+            CHECK(!hb::finisher_target(b.data(), b.size(), kOther) && !hb::finisher_target(b.data(), b.size(), 0));
+            CHECK(!hb::finisher_target(b.data(), b.size() - 1, kOwn));
+        }
+        const Bytes arrow = ata(1, kEnemy, kOwn), melee = ata(0, kEnemy, kOwn);
+        CHECK(!hb::finisher_target(arrow.data(), arrow.size(), kOwn));
+        CHECK(!hb::finisher_target(melee.data(), melee.size(), kOwn));
+    }
     // ---- their enemies' blows on us
     const auto us_at = [](int64_t hp, int64_t max) {
         hb::OurHp us;

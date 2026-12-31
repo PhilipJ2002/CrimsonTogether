@@ -83,10 +83,8 @@ struct Config {
     // turned it on and both saves were backed up. Off by default.
     bool coop_share_story = false;
     float coop_offset_m = 0.0f;    // sideways offset of the remote character
-    // Experimental, off by default until tried in game: since 0.5.74 the horse copy's pose is
-    // worked out from the rider's seat (ride_math.h).
-    bool coop_horse = false;       // the other player's horse + mount/dismount fixes
-    bool coop_horse_wanted = false;  // horse=1 in CrimsonTogether.ini
+    bool coop_horse = true;        // the other player's horse + mount/dismount fixes
+    bool coop_horse_wanted = true;   // horse=1 in CrimsonTogether.ini
     // Works since the copy got its own character number (live test 3).
     bool coop_equip = true;        // relay equipment changes
     bool coop_ride_follow = true;  // rider with no horse copy: no Moves, reloaded at their place every few s
@@ -134,7 +132,8 @@ struct Config {
     // (Ctrl+F7 turns them off and on). Needs [dev] enemy_relay=1.
     bool coop_enemy_auto = true;
     // Host: the guest's lethal blows end with an arrow (normal death) instead of a collision.
-    bool coop_finish_arrow = true;
+    // Off: the arrow did not kill in any logged kill on 4090, so it only delayed the death.
+    bool coop_finish_arrow = false;
     // Enemies we own that the other player is fighting take damage / k (coop_scaling.h); 1 = off.
     float coop_enemy_hp_scale = 1.5f;  // on by default since 0.5.71
     // The other player's tree hook names our own piece of that tree (calls a game function).

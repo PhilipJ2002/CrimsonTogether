@@ -128,18 +128,24 @@ internal static class LobbyScreenTests
         check(!enter.IsEnabled && Shots.Find<Note>(join, "Says") is { Kind: NoteKind.Bad }, "join: not with my own code");
         copied = "see you at eight";
         right.RaiseEvent(new(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-        check(Shots.Find<Note>(join, "Says").Text == "There is no code in what you copied." && code.Text != "", "join: nothing to paste");
+        check(Shots.Find<Note>(join, "Says").Text == "There is no invite in what you copied." && code.Text != "", "join: nothing to paste");
 
         using (var host = WindowTests.Host(a))
         {
             code.Focus();
             code.Text = lines;
             // Ctrl+V with a whole invite, over what is there
-            copied = $"Play with me: {other}, now";
+            copied = $"Play with me: {other} {Scene.Address}, now";
             var paste = new DataObjectPastingEventArgs(new DataObject(DataFormats.UnicodeText, copied), false, DataFormats.UnicodeText);
             code.Text = "4K7Q";
             code.RaiseEvent(paste);
             check(paste.CommandCancelled && code.Text == lines, $"join: Ctrl+V with an invite ({code.Text})");
+
+            check(enter.IsEnabled, "join: and may be used");
+            // The same code typed by hand has no address: that of the pasted one counts only for its code.
+            code.Text = "7K7QM2XP9TBD3RNW";
+            check(!enter.IsEnabled && Shots.Find<Note>(join, "Says").Text.StartsWith("No address in it."), "join: a code alone is not enough");
+            code.Text = lines;
 
             a.Settings.JoinCode = other;
             shell.NoticeEntered();

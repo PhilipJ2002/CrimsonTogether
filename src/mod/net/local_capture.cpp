@@ -19,6 +19,7 @@
 #include "common/character_no.h"
 #include "common/equip_state.h"
 #include "common/load_transform.h"
+#include "common/move_parent.h"
 #include "mod/render/hud.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
@@ -30,6 +31,7 @@
 #include "mod/net/enemy_relay.h"
 #include "mod/net/attack_probe.h"
 #include "mod/net/boss_share.h"
+#include "mod/net/fx_relay.h"
 #include "mod/net/guest_hits.h"
 #include "mod/net/item_gift.h"
 #include "mod/net/loot_twin.h"
@@ -243,6 +245,8 @@ uint64_t g_horse_rewrites = 0;
 // Horse movement: it sends its own Moves only ~1/s, so while nobody rides it
 // we send moves built from its transform in memory (as for the player).
 Bytes g_horse_last_move;            // its last own MoveActorReq (template)
+constexpr uint8_t kLoadKindPet = 6;  // user-owned, follows its player (companeros-mercenarios.md: likely the pet)
+std::atomic<uint32_t> g_own_pet{0};
 uint64_t g_ridden_until_ms = 0;     // the rider's Moves carry it until then
 float g_horse_sent_pos[3] = {NAN, NAN, NAN};
 uint64_t g_horse_last_synth_ms = 0;
@@ -605,6 +609,8 @@ void capture_synth(uint64_t now) {
     std::memcpy(req.data() + 0x10, rot, sizeof rot);  // facing (matches q@10, verified)
     std::memcpy(req.data() + 0x4C, pos, sizeof pos);  // second copy (equal when moving)
     std::memcpy(req.data() + 0x58, rot, sizeof rot);
+    std::memcpy(req.data() + move_parent::kShownPos, pos, sizeof pos);  // the one the other game shows
+    std::memcpy(req.data() + move_parent::kShownRot, rot, sizeof rot);
     // Game clock: the game's own (stops in menus), else advanced from the
     // last real Move by the wall clock.
     uint64_t ts = g_clock_reader.load(std::memory_order_relaxed) == 1 ? capture_game_clock_ms() : 0;
@@ -637,10 +643,12 @@ void capture_horse_synth(uint64_t now) {
     const float p[3] = {pos->x, pos->y, pos->z};
     std::memcpy(req.data() + 0x04, p, sizeof p);
     std::memcpy(req.data() + 0x4C, p, sizeof p);
+    std::memcpy(req.data() + move_parent::kShownPos, p, sizeof p);
     if (auto rot = game::actor_world_rotation(g_own_horse)) {
         const float q[4] = {rot->x, rot->y, rot->z, rot->w};
         std::memcpy(req.data() + 0x10, q, sizeof q);
         std::memcpy(req.data() + 0x58, q, sizeof q);
+        std::memcpy(req.data() + move_parent::kShownRot, q, sizeof q);
     }
     std::memcpy(req.data() + kMoveTs, &clock, 8);
     std::memcpy(g_horse_sent_pos, p, sizeof p);
@@ -661,6 +669,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
     boss_observe_s2c(packet, size);
     items_observe_s2c(packet, size);
     pairs_observe_s2c(packet, size);
+    if (auto fx = fx_observe_s2c(packet, size)) emit(proto::EventKind::Relay, std::move(*fx));
     uint16_t op = 0;
     if (size >= 5) std::memcpy(&op, packet, 2);
     log_own_life("S>C", op, packet, size);
@@ -919,6 +928,7 @@ void capture_observe_s2c(const uint8_t* packet, size_t size) {
                           "kind {}, {} bytes; we control 0x{:08X})",
                           key, actor, payload[0x0D], payload.size(), g_controlled_key.load());
             }
+            if (payload[0x0D] == kLoadKindPet) g_own_pet = actor;
             return;
         }
         // The first load of a session is a default character parked at
@@ -1018,6 +1028,7 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
     weather_observe_c2s(packet, size);
     items_observe_c2s(packet, size);
     pairs_observe_c2s(packet, size);
+    fx_observe_c2s(packet, size);
     if (size < 5) return;
     uint16_t op = 0;
     std::memcpy(&op, packet, 2);
@@ -1074,6 +1085,15 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
         emit(kind, std::move(payload));
         return;
     }
+    // Our pet is not shown to the other player yet: does it send what a copy of it needs, as the horse does?
+    if (key && key == g_own_pet) {
+        static std::atomic<uint32_t> sent[3]{};
+        const int k = kind == proto::EventKind::Move ? 0 : kind == proto::EventKind::StartAction ? 1 : 2;
+        if (const uint32_t n = ++sent[k]; n == 1 || n % 1000 == 0) {
+            log::info("Capture: our pet 0x{:08X} sends for itself: {} moves, {} actions, {} turns", key, sent[0].load(),
+                      sent[1].load(), sent[2].load());
+        }
+    }
     // Otherwise only the local player's own messages (NPC AI uses the same opcodes).
     if (!g_own_key || key != g_own_key) return;
 
@@ -1126,13 +1146,11 @@ void capture_observe_c2s(const uint8_t* packet, size_t size) {
         }
     }
     if (kind == proto::EventKind::Move && g_own_horse) {
-        // Riding: the parent is the horse and the receiver derives the
-        // horse's moves from ours (Path.world = the horse).
-        uint32_t parent = 0;
-        std::memcpy(&parent, payload.data() + off::kMoveParent, 4);
-        if (parent == g_own_horse) {
+        // Riding: the parent is the horse (renamed above) and the receiver derives
+        // the horse's moves from ours (Path.local = the horse, ride_math.h).
+        if (u32_at(payload, off::kMoveParent) == kPuppetHorse) {
             g_ridden_until_ms = steady_ms() + 200;
-            std::memcpy(g_horse_sent_pos, payload.data() + off::kMoveWorld, sizeof g_horse_sent_pos);
+            std::memcpy(g_horse_sent_pos, payload.data() + 0x4C, sizeof g_horse_sent_pos);
         }
     }
     if (kind == proto::EventKind::StartAction) {
@@ -1196,6 +1214,7 @@ void capture_tick() {
 }
 
 bool capture_install_equip_hook() {
+    fx_install();
     if (g_equip_hook) return true;
     const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     const uintptr_t fn = base + off::kServerOtherEquipWriter;

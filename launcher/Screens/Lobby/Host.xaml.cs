@@ -32,6 +32,7 @@ internal sealed partial class Host : UserControl
         else Frame.Update(L.F("Waiting for {0}", s.FriendShort), L.F("{0} only has to open the launcher and press Join.", s.FriendStart));
 
         KnownCode.Text = FreshCode.Text = RoomCode.Format(s.Settings.HostCode!);
+        FreshWords.Text = s.Model.Line is { } line ? L.F("Your invite: this code, and the address of this PC in {0}", line.Kind == LineKind.Home ? L.T("your home network") : line.Name) : L.T("Your code");
         static Visibility If(bool so) => so ? Visibility.Visible : Visibility.Collapsed;
         (Known.Visibility, Fresh.Visibility, Sure.Visibility) = (If(!first && !_asking), If(first && !_asking), If(_asking));
         Sure.MinHeight = first ? 92 : 64;
@@ -46,7 +47,7 @@ internal sealed partial class Host : UserControl
         Line.Say(news, L.T("When you are both ready, you press Start together. Both games start after 5 seconds."), "Ivory");
         Canvas.SetTop(Line, first ? 588 : 496);
         Canvas.SetTop(OldLauncher, first ? 594 : 534);
-        OldWords.Text = L.F("{0} has an old launcher and never shows up here?", s.FriendStart);
+        OldWords.Text = L.F("{0} is in the game already?", s.FriendStart);
     }
 
     private void Ask(bool so)
@@ -71,7 +72,8 @@ internal sealed partial class Host : UserControl
     {
         var button = (Button)sender;
         if (button.Content is not string words) return;  // it says "Copied" already
-        if (!await _shell.Tell(L.T("The invite was not copied"), ClipText.WriteAsync(_shell.Model.Invite))) return;
+        if (!await _shell.Tell(L.T("The invite was not copied"), _shell.Model.Line == null
+            ? Task.FromResult(new Outcome(false, L.T("This PC has no network with your friend. Is the VPN on?"))) : ClipText.WriteAsync(_shell.Model.Invite))) return;
         var copied = new StackPanel { Orientation = Orientation.Horizontal };
         var tick = new Sign { Key = "tick", Height = 14, Margin = new(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         tick.SetResourceReference(Sign.ColourProperty, "PaleGold");

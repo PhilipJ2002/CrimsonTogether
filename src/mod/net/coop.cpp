@@ -13,6 +13,7 @@
 #include "common/clock.h"
 #include "common/copy_retry.h"
 #include "common/equip_state.h"
+#include "common/fx_state.h"
 #include "common/quick_chat.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/render/hud.h"
@@ -22,6 +23,7 @@
 #include "mod/save_backup_task.h"
 #include "mod/net/boss_share.h"
 #include "mod/net/enemy_relay.h"
+#include "mod/net/fx_relay.h"
 #include "mod/net/item_gift.h"
 #include "mod/net/loot_twin.h"
 #include "mod/net/menu_pause.h"
@@ -76,9 +78,9 @@ bool relay_is_reliable(const proto::GameEvent& ev) {
     uint16_t op = 0;
     std::memcpy(&op, ev.payload.data(), 2);
     for (const auto& r : game::build_4090::kRelayedAcks) {
-        if (r.op == op) return r.reliable;
+        if (r.op == op && r.reliable) return true;
     }
-    return false;
+    return fx::must_arrive(op);
 }
 
 // The role first: what a reader on another thread still adds under the old one goes with the reset
@@ -159,6 +161,7 @@ void CoopLink::sync_partner(uint32_t now_ms) {
     loading_sent_ = false;      // a loading screen right now is announced again
     announced_generation_ = 0;  // a (new) partner needs our spawn data
     ordered_out_ = 0;           // the new partner's channel starts from scratch
+    fx_new_partner();
     // Our own copy through cdmp_peer stands where we stand and keeps
     // pushing us (it has collision): walk it beside us instead.
     const bool echo = partner_.rfind("cdmp_peer", 0) == 0;
@@ -449,6 +452,7 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
             return;
         }
         if (puppet_spawn(*remote_spawn_)) {
+            fx_copy_loaded();
             spawned_at_ms_ = now_ms;
             missing_since_ms_ = 0;
             copy_seen_ = false;
@@ -1069,7 +1073,7 @@ void CoopLink::update_revive(bool connected, uint32_t now_ms) {
         life_deaths_ = life.deaths, life_revives_ = life.revives, life_self_ = life.self_revives;
     }
     const bool died = life.deaths != life_deaths_, revived = life.revives != life_revives_;
-    if (life.self_revives != life_self_) revive_dead_.on_self_revive();
+    if (life.self_revives != life_self_) revive_dead_.on_self_revive(now_ms);
     life_deaths_ = life.deaths, life_revives_ = life.revives, life_self_ = life.self_revives;
     if (died) {
         const uint32_t seq = revive_dead_.on_dead(now_ms);
@@ -1077,7 +1081,10 @@ void CoopLink::update_revive(bool connected, uint32_t now_ms) {
             session_.send_reliable(proto::RelKind::Revive, revive::encode({revive::Type::Down, seq}), now_ms);
         }
     }
-    if ((revived && revive_dead_.dead) || revive_dead_.loaded(sniffer_world_loading(), local_in_world_)) {
+    // A ReviveAck we missed, or a death told in the middle of a loading: the game itself says that we stand.
+    const bool missed = !died && !revived && revive_dead_.dead && rescue_.surely_up(now_ms);
+    if (missed) log::info("Co-op: revive: we are up, though no message said so; {}", death_scene_diag());
+    if ((revived && revive_dead_.dead) || missed || revive_dead_.loaded(sniffer_world_loading(), local_in_world_)) {
         if (revive_dead_.by_friend && !revive_dead_.self_reviving) {
             render::hud_notice(render::NoticeSlot::Chat, partner_or("The other player") + " revived you!", false, 5000,
                                true);
@@ -1092,6 +1099,11 @@ void CoopLink::update_revive(bool connected, uint32_t now_ms) {
     if (!connected) reviver_.on_up();
     rescue_ourselves(connected, held, now_ms);
     if (!connected || !revive_on_ || revive_dead_.dead || apart_) return;
+    // The button means something else in a menu. What a death of ours left on the screen is none.
+    if ((menu_open() && !death_scene().over) || puppet_local_paused() || sniffer_world_loading()) {
+        reviver_.held_ms = 0;
+        return;
+    }
     // The other player is down: stand by their copy and hold the revive button.
     float distance = -1.0f;
     const uint32_t own = capture_own_player_key();
@@ -1124,10 +1136,11 @@ bool CoopLink::request_get_up(uint32_t now_ms) {
     std::memcpy(p.data() + 3, &len, 2);
     std::memcpy(p.data() + 5, &own, 4);
     p[10] = 1;
-    p[12] = !rescue_.ours;  // a second try in this death: the form that is known to have worked
+    p[12] = rescue_.asked % 2 == 0;  // free; every second try in this death as it is known to have worked
     if (!sniffer_inject_c2s(std::move(p))) return false;
     revive_dead_.sent(now_ms);
-    return rescue_.ours = true;
+    ++rescue_.asked;
+    return true;
 }
 
 // Whatever happened to us, to the link or to the other player: we do not stay on the ground (revive.h Rescue).
@@ -1136,6 +1149,11 @@ void CoopLink::rescue_ourselves(bool connected, bool held, uint32_t now_ms) {
     revive::Scene s = death_scene();
     // Our death's message can be here a moment before the game's memory shows it.
     if (revive_dead_.dead && (!s.valid || now_ms - revive_dead_.dead_ms < 2000)) s.dead = true;
+    // The loading screen of our own respawn sends no message that sniffer_world_loading() knows, and we may not be
+    // readable meanwhile.
+    if (revive_dead_.self_runs(now_ms) && s.pending == revive::kNoType) {
+        s.pending = game::build_4090::kReviveTypeRevivePoint;
+    }
     const bool was_dead = rescue_.dead;
     const Act act = rescue_.step(s, sniffer_world_loading() || revive_dead_.waiting(now_ms), held, now_ms);
     if (rescue_.dead != was_dead) {
@@ -1147,7 +1165,9 @@ void CoopLink::rescue_ourselves(bool connected, bool held, uint32_t now_ms) {
         death_diag_ms_ = 0;
     }
     const auto tell = [](const char* text) { render::hud_notice(render::NoticeSlot::Chat, text, true, 8000, true); };
-    if (rescue_.dead && connected && reviver_.partner_down && !both_down_told_) {
+    if (!local_in_world_) {
+        // The title screen after quitting while dead: nobody there to get up.
+    } else if (rescue_.dead && connected && reviver_.partner_down && !both_down_told_) {
         both_down_told_ = true;
         down_hint_ms_ = now_ms;
         tell("You are both down: choose a respawn on the death screen. No screen? Hold E (A, cross)");
@@ -1197,7 +1217,7 @@ void CoopLink::on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms) {
             const bool loading = sniffer_world_loading();
             if (!capture_own_player_key() || !revive_dead_.accept(m->seq, now_ms, loading)) {
                 log::info("Co-op: revive from '{}' for death {} ignored (dead {}, death {}, own revive {}, loading {})",
-                          who, m->seq, revive_dead_.dead, revive_dead_.seq, revive_dead_.self_reviving, loading);
+                          who, m->seq, revive_dead_.dead, revive_dead_.seq, revive_dead_.self_runs(now_ms), loading);
                 return;
             }
             const bool ok = request_get_up(now_ms);
@@ -1614,7 +1634,9 @@ void CoopLink::on_event(const proto::GameEvent& ev, uint32_t now_ms) {
     }
     const auto offset = clock_.offset();
     if (!offset) return;
-    puppet_event(ev, *offset + static_cast<int64_t>(delay_ms_), delay_ms_);
+    const int64_t shift = *offset + static_cast<int64_t>(delay_ms_);
+    if (ev.kind == proto::EventKind::Relay && fx_on_event(ev.payload, shift, delay_ms_)) return;
+    puppet_event(ev, shift, delay_ms_);
 }
 
 void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms) {

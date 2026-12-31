@@ -2,6 +2,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Cdmp.Launcher;
@@ -34,10 +35,17 @@ internal static class RoomCode
         return sb.Length == 16 ? sb.ToString() : null;
     }
 
+    /// <summary>The last whole invite in a text, its code and address: a copied chat has older ones above it. Without one, the text as it is.</summary>
+    internal static string Newest(string text) =>
+        Regex.Matches(text, @"(?<!\w)(\w{4}-\w{4}-\w{4}-\w{4})\s+(\d{1,3}(?:\.\d{1,3}){3})(?!\.?\w)")
+            .LastOrDefault(m => Normalize(m.Groups[1].Value) != null && Line.OfFriend(m.Groups[2].Value))?.Value ?? text;
+
     /// <summary>The code in what someone typed or pasted: the code alone, or a whole invite (Model.Invite) with it.</summary>
-    public static string? Find(string? text) =>
+    public static string? Find(string? text) => FindIn(Newest(text ?? ""));
+
+    private static string? FindIn(string text) =>
         // Without its lines only when there is none with them: a word of 16 letters looks the same.
-        Normalize(text?.Trim()) ?? Regex.Matches(text ?? "", @"(?<!\w)\w{4}(-?)\w{4}\1\w{4}\1\w{4}(?!\w)").OrderByDescending(m => m.Groups[1].Length).Select(m => Normalize(m.Value)).FirstOrDefault(c => c != null);
+        Normalize(text.Trim()) ?? Regex.Matches(text, @"(?<!\w)\w{4}(-?)\w{4}\1\w{4}\1\w{4}(?!\w)").OrderByDescending(m => m.Groups[1].Length).Select(m => Normalize(m.Value)).FirstOrDefault(c => c != null);
 
     /// <summary>In groups of four; also a code that is not complete yet.</summary>
     public static string Format(string code) => string.Join("-", code.Chunk(4).Select(c => new string(c)));
@@ -175,22 +183,23 @@ internal static class Ini
 /// <summary>What the launcher remembers, in %APPDATA%\CrimsonTogether\launcher.json.</summary>
 internal sealed class Settings
 {
-    // Not ours: the relay of the mod this one was made from (tools/relay).
-    public const string DefaultRelay = "66.51.99.113:37020";
-
     public string Name { get; set; } = Environment.UserName;
     public string? GameDir { get; set; }
     /// <summary>The player picked GameDir; false = the launcher found it.</summary>
     public bool GameDirChosen { get; set; }
     public string? HostCode { get; set; }
     public string? JoinCode { get; set; }
+    /// <summary>The address of that friend's PC, from the same invite: "26.1.2.3".</summary>
+    public string? JoinAddress { get; set; }
     /// <summary>The role now, and last time's when the launcher opens.</summary>
     public bool Host { get; set; } = true;
     /// <summary>The last friend met in the lobby ("" = nobody yet, or a new friend's code since then).</summary>
     public string FriendName { get; set; } = "";
-    /// <summary>That friend has used HostCode as it is now, so it needs no sending again.</summary>
+    /// <summary>That friend has used HostCode as it is now, and SentAddress with it.</summary>
     public bool FriendHasCode { get; set; }
-    public string Relay { get; set; } = DefaultRelay;
+    public string? SentAddress { get; set; }
+    /// <summary>The player knows what to answer when Windows' firewall asks.</summary>
+    public bool ToldFirewall { get; set; }
     /// <summary>On by default: friends on Discord see "Crimson Together" (Discord.cs).</summary>
     public bool ShowOnDiscord { get; set; } = true;
     /// <summary>"" = Windows' language when the launcher has it (en, es, ko), else English.</summary>
@@ -201,8 +210,9 @@ internal sealed class Settings
     public bool PartnerRevive { get; set; } = true;
     public bool NoMenuPause { get; set; } = true;
     public string EnemyHpScale { get; set; } = "1.5";
-    /// <summary>Launcher 0.6.14: [coop] horse (the other player's horse copy, mod 0.5.74+; off = test feature).</summary>
-    public bool HorseCopy { get; set; }
+    /// <summary>[coop] horse, on by default. A name of its own in the file: "HorseCopy": false there is the default from when it was a test.</summary>
+    [JsonPropertyName("ShowHorse")]
+    public bool HorseCopy { get; set; } = true;
     /// <summary>Off by default: [coop] share_story (quests and boss fights count for both players, src/common/share_gate.h).</summary>
     public bool ShareStory { get; set; }
 

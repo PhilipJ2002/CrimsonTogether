@@ -13,7 +13,9 @@
 //     loads a second; one that does not log in within 5 s is removed again.
 // Which natives: the shared predicate (common/enemy_load.h), the same the
 // host relays with. Nothing is hidden until the host confirms (EnemyZone)
-// that it relays every one of them. The state machine is common/enemy_zone.h.
+// that it relays every one of them. The state machine is common/enemy_zone.h. And
+// not before a copy of that camp is here (or, for 10 minutes, one died there): until then ours stay
+// (enemy_twin::camp_here).
 //
 // And one by one, in the zone or not (common/enemy_twin.h): while a copy of the
 // host's is here, our own enemy of the same spawn is hidden the same way, or
@@ -82,12 +84,15 @@ std::optional<proto::EnemyZoneMsg> suppress_stop(bool restore);
 // The host's copies, from enemy_relay.
 void suppress_copy_told(uint32_t copy, uint64_t identity);  // RelKind::EnemyTwin, its key already checked
 void suppress_copy_shown(uint32_t copy, std::span<const uint8_t> load);  // the game has it
-void suppress_copy_died(uint32_t copy);
+void suppress_copy_died(uint32_t copy, std::span<const uint8_t> load = {});  // load: of one still waiting
 void suppress_copy_gone(uint32_t copy, bool for_good);  // not in our client; for good: the host removed it
 void suppress_copies_reset();
 // Whether the game put a copy where the host has that enemy. More that it did not than that it did: the hiding
-// stops for this session, or we would have neither our enemies nor the host's (CopyTrust).
+// stops until the next connection, or we would have neither our enemies nor the host's (CopyTrust).
 void suppress_copy_placed(bool placed);
+// The host has this enemy and we do not see its copy: our own one of the same spawn comes back, also in the zone,
+// until a copy stands in for it after all. False: we have none like it. `load`: the copy's, as the host sent it.
+bool suppress_ours_back(uint32_t copy, std::span<const uint8_t> load);
 // Our own quest's enemy of the same spawn is here and quests are not shared: hiding it would block our quest, so
 // this copy must not be shown.
 bool suppress_own_stays(uint32_t copy, std::span<const uint8_t> load);

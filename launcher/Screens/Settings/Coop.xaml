@@ -45,10 +45,7 @@
                 <CheckBox x:Name="NoMenuPause" IsChecked="{Binding Settings.NoMenuPause, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Menus do not pause the world" />
             </l:Row>
             <l:Row l:Ui.Ground="ground-rest-640x52-75" MinHeight="52" Margin="0,5,0,0" Title="Show the other player's horse">
-                <StackPanel Orientation="Horizontal">
-                    <TextBlock Style="{StaticResource RowNote}" Text="Test" />
-                    <CheckBox x:Name="HorseCopy" IsChecked="{Binding Settings.HorseCopy, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Show the other player's horse, test" Margin="12,0,0,0" />
-                </StackPanel>
+                <CheckBox x:Name="HorseCopy" IsChecked="{Binding Settings.HorseCopy, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Show the other player's horse" />
             </l:Row>
         </StackPanel>
 

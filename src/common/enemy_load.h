@@ -90,6 +90,10 @@ struct PartyBlock {
 std::optional<PartyBlock> find_party(std::span<const uint8_t> load, uint32_t own);
 // The party block of one that is in none, byte for byte: no group, no members, index -1.
 const std::vector<uint8_t>& solo_party();
+
+// Removes the list of gimmicks docked on an enemy (an item in its hand). Returns how many went, 0 if it has none,
+// -1 if they cannot be removed whole (then the load must not be sent).
+int strip_docked(std::vector<uint8_t>& load);
 // T0 in the builds before 4090, for who reads the stage at T0 + 1043; 4090 has it elsewhere (origin_at).
 std::optional<size_t> t0_offset(std::span<const uint8_t> load);
 
@@ -126,6 +130,9 @@ Check zone_check(std::span<const uint8_t> load, const ZoneRules& rules);
 // Lookups in the build-2976 tables (enemy_tables_2976.h).
 bool is_table_hostile_faction(uint32_t faction);
 bool is_excluded_variant(uint32_t variant);
+// Whether one of a faction that hits us makes all of it hostile for the session: only a faction newer than the tables.
+// They know which of the others are not (a town's guards after a crime); who fights us goes to the guest all the same.
+bool may_learn_faction(uint32_t faction);
 // 1 allowed, 2 caution, 0 neither (quests, bosses, contents...: never).
 int origin_class(uint32_t hash);
 // Spawned by a stage (a quest, a boss fight), not by the open world: a sequence or a schedule that is not one of its

@@ -37,13 +37,13 @@ internal static class Names
 /// <summary>Compares what the two launchers told each other. Both sides get answers that fit together.</summary>
 internal static class LobbyChecks
 {
-    /// <summary>A round trip to the relay up to this many ms counts as a good connection.</summary>
+    /// <summary>A round trip between the two PCs up to this many ms counts as a good connection.</summary>
     public const int GoodPingMs = 150;
 
     /// <summary>The six checks as this PC sees them, always in the order of CheckKind; friend null = my half only.</summary>
     public static LobbyCheck[] Compare(LobbyInfo me, LobbyInfo? friend, bool iHost)
     {
-        LobbyCheck[] all = [Mods(me, friend, iHost), Games(me, friend), Connections(me, friend), Quests(me, friend), Enemies(me, friend, iHost), Voices(me, friend)];
+        LobbyCheck[] all = [Mods(me, friend, iHost), Games(me, friend), Connections(me, friend, iHost), Quests(me, friend), Enemies(me, friend, iHost), Voices(me, friend)];
         return [.. all.Select(c => c with { Coin = CoinOf(c, me, friend) })];
     }
 
@@ -53,7 +53,7 @@ internal static class LobbyChecks
         if (c.Fine && friend != null) return Coin.Full;
         bool mine = c.Kind switch
         {
-            CheckKind.Connection => me.PingMs <= GoodPingMs,
+            CheckKind.Connection => friend == null,
             CheckKind.Quests => friend == null || me.ShareStory,
             CheckKind.Voice => friend == null || me.Voice,
             _ => true,
@@ -118,15 +118,16 @@ internal static class LobbyChecks
             : Bad(L.T("Not the same"), L.F("{0}'s game is older.", first), L.T("Steam has to update it on that PC. You have nothing to do."), Actor.Friend, theirs: true);
     }
 
-    private static LobbyCheck Connections(LobbyInfo me, LobbyInfo? friend)
+    private static LobbyCheck Connections(LobbyInfo me, LobbyInfo? friend, bool iHost)
     {
-        if (me.PingMs is not { } mine || (friend != null && friend.PingMs == null)) return new(CheckKind.Connection, false, L.T("Checking"));
-        if (mine > GoodPingMs)
-            return new(CheckKind.Connection, false, L.T("Slow for you"), L.F("Your connection is slow ({0} ms). You will see each other late.", mine));
-        if (friend?.PingMs is > GoodPingMs)
-            return new(CheckKind.Connection, false, L.F("Slow for {0}", Names.Friend(friend.Name)),
-                       L.F("{0}'s connection is slow ({1} ms). You will see each other late.", Names.FriendFirst(friend.Name), friend.PingMs));
-        return new(CheckKind.Connection, true, L.T("Good"));
+        if (friend == null) return new(CheckKind.Connection, true, L.T("Ready"));
+        // One way for both: only the guest measures it, and the host hears it from there.
+        return (iHost ? friend : me).PingMs switch
+        {
+            null => new(CheckKind.Connection, false, L.T("Checking")),
+            > GoodPingMs and var ms => new(CheckKind.Connection, false, L.T("Slow"), L.F("The way between you two is slow ({0} ms). You will see each other late.", ms)),
+            _ => new(CheckKind.Connection, true, L.T("Good")),
+        };
     }
 
     private static LobbyCheck Quests(LobbyInfo me, LobbyInfo? friend)

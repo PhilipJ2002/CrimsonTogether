@@ -1,31 +1,45 @@
 void test_ride_math() {
     namespace rm = cdmp::ride_math;
-    auto close = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
-    // A horse at (100, 5, -40) turned 90 degrees about Y; the rider sits 1.2 m up and 0.3 m forward.
-    const float s = std::sqrt(0.5f);
-    const rm::Pose horse{{100.0f, 5.0f, -40.0f}, {0.0f, s, 0.0f, s}};
-    const rm::Pose seat{{0.0f, 1.2f, 0.3f}, {0.0f, 0.0f, 0.0f, 1.0f}};
-    // The rider's world pose as the game composes it.
-    rm::Pose rider;
-    rider.q = rm::mul(horse.q, seat.q);
-    const rm::V3 o = rm::rotate(horse.q, seat.p);
-    rider.p = {horse.p.x + o.x, horse.p.y + o.y, horse.p.z + o.z};
-    CHECK(close(rider.p.y, 6.2f) && close(rider.p.x, 100.3f));  // forward = +X after the turn
-    const auto back = rm::horse_from_rider(rider, seat);
-    CHECK(back && close(back->p.x, 100.0f) && close(back->p.y, 5.0f) && close(back->p.z, -40.0f));
-    CHECK(back && close(back->q.y, s) && close(back->q.w, s));
-    // A turned seat too (leaning rider).
-    const rm::Pose seat2{{0.1f, 1.1f, -0.2f}, {0.1f, 0.0f, 0.0f, std::sqrt(1.0f - 0.01f)}};
-    rm::Pose rider2;
-    rider2.q = rm::mul(horse.q, seat2.q);
-    const rm::V3 o2 = rm::rotate(horse.q, seat2.p);
-    rider2.p = {horse.p.x + o2.x, horse.p.y + o2.y, horse.p.z + o2.z};
-    const auto back2 = rm::horse_from_rider(rider2, seat2);
-    CHECK(back2 && close(back2->p.x, 100.0f) && close(back2->p.z, -40.0f) && close(back2->q.y, s));
-    // Refused: a seat 10 m away, a non-unit quaternion, NaN.
-    CHECK(!rm::horse_from_rider(rider, {{0.0f, 10.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}}));
-    CHECK(!rm::horse_from_rider({{1, 2, 3}, {0, 0, 0, 0}}, seat));
-    CHECK(!rm::horse_from_rider({{std::nanf(""), 2, 3}, {0, 0, 0, 1}}, seat));
+    // Numbers from the logs of 31-12. Riding ones by name, and what every standing or walking one plays.
+    for (uint32_t id : {0x91605616u, 0x99826678u, 0x375D7006u, 0xC6DDF6E0u, 0x2314EBB4u, 0x4C56378Eu, 0xF79C7424u}) {
+        CHECK(rm::is_ride_action(id));
+    }
+    for (uint32_t id : {0x26107D3Cu, 0x25DC7FB9u, 0x27FE18E9u, 0x5CC91323u, 0xB5713BEAu, 0xACE437CDu, 0u}) {
+        CHECK(!rm::is_ride_action(id));
+    }
+    // The host's seven layout checks: seat (+0x04), Path.local (+0x4C), where the guest's state said they were.
+    // The horse is under them, so Path.local is the horse and the seat adds up to the rider.
+    struct {
+        rm::V3 seat, horse, state;
+    } const seen[] = {
+        {{-0.03f, 1.32f, 0.67f}, {-10508.51f, 609.17f, -4396.73f}, {-10508.8f, 610.5f, -4396.1f}},
+        {{0.00f, 1.58f, 0.55f}, {-10071.27f, 543.90f, -4565.94f}, {-10070.8f, 545.5f, -4566.1f}},
+        {{0.00f, 1.55f, 0.52f}, {-10077.60f, 543.44f, -4564.72f}, {-10077.4f, 545.0f, -4565.2f}},
+        {{0.05f, 1.64f, 0.56f}, {-10154.80f, 547.92f, -4522.71f}, {-10153.8f, 549.6f, -4522.9f}},
+        {{0.03f, 1.66f, 0.53f}, {-10212.28f, 538.02f, -4497.63f}, {-10212.0f, 539.8f, -4498.3f}},
+        {{-0.22f, 1.50f, 0.55f}, {-10370.53f, 535.95f, -4346.74f}, {-10369.8f, 537.6f, -4346.3f}},
+        {{-0.02f, 1.28f, 0.85f}, {-10468.27f, 593.38f, -4435.49f}, {-10467.5f, 594.4f, -4433.9f}},
+    };
+    for (const auto& s : seen) {
+        // The log has no rotation: the horse turned the way that puts the seat towards their state position.
+        const float yaw = std::atan2(s.state.x - s.horse.x, s.state.z - s.horse.z) - std::atan2(s.seat.x, s.seat.z);
+        const rm::Q q{0.0f, std::sin(yaw / 2), 0.0f, std::cos(yaw / 2)};
+        CHECK(rm::agrees(s.horse, s.state));
+        const auto at = rm::on_parent({s.horse, q}, {s.seat, {}}, s.state);
+        CHECK(std::fabs(at.p.y - s.state.y) < 0.35f && std::hypot(at.p.x - s.state.x, at.p.z - s.state.z) < 1.1f);
+        CHECK(std::fabs(at.q.y - q.y) < 1e-4f && std::fabs(at.q.w - q.w) < 1e-4f);
+    }
+    // A Move of getting off: 11,080 m away with the height doubled. No place for the rider or the horse.
+    const rm::V3 state{-10107.9f, 545.2f, -4540.1f}, far_off{-11895.9f, 1090.4f, -15475.2f};
+    CHECK(!rm::agrees(far_off, state));
+    CHECK(rm::on_parent({far_off, {}}, {{0.0f, 1.3f, 0.6f}, {}}, state).p.z == state.z);
+    // The seat alone (their first Move on it, the parent not named yet) and NaN are none either.
+    CHECK(!rm::agrees({-0.45f, 0.72f, 0.35f}, state) && !rm::agrees({std::nanf(""), 545.2f, -4540.1f}, state));
+    // No usable rotation: their state position, standing straight.
+    const auto bare = rm::on_parent({{-10108.0f, 544.0f, -4540.0f}, {0, 0, 0, 0}}, {}, state);
+    CHECK(bare.p.x == state.x && bare.q.w == 1.0f);
+    // A gallop (20 m/s) seen a second late still agrees.
+    CHECK(rm::agrees({-10087.9f, 545.2f, -4540.1f}, state));
 }
 
 void test_enemy_ride_filter() {

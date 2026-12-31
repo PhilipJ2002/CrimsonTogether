@@ -146,6 +146,7 @@ std::map<uint32_t, std::pair<uint8_t, uint64_t>> g_battle;  // native -> its las
 std::set<uint32_t> g_dead;                     // natives that died (corpses stay, to be looted)
 // Natives given back: where they first stood. Their load now has another place, too far to know them by it again.
 std::map<uint32_t, enemy_twin::Spawn> g_first_spawn;
+std::set<uint32_t> g_ours_back;                // natives whose copy never came: the zone does not hide them
 std::set<uint32_t> g_dry_held;                 // dry run: what would be held (for camp members)
 std::vector<uint32_t> g_learnt;                // the host's learnt hostile factions
 std::deque<std::string> g_logs;                // lines from the game's thread, written by the co-op thread
@@ -175,7 +176,8 @@ float hide_radius() {
     return host > 0 && host < ours ? host : ours;
 }
 std::atomic<bool> g_caution{false};
-std::atomic<bool> g_breaker_tripped{false};
+enum Broken : uint8_t { kNotBroken, kRespawns, kCopiesLost };
+std::atomic<Broken> g_breaker_tripped{kNotBroken};
 std::atomic<bool> g_loading_screen{false};
 std::atomic<uint64_t> g_lock_misses{0};
 
@@ -184,12 +186,14 @@ std::atomic<uint64_t> g_lock_misses{0};
 // drains it; the network thread also checks it before giving a load back.
 constexpr size_t kRemovedRing = 4096;
 std::atomic<uint64_t> g_removed_slots[kRemovedRing];
+std::atomic<bool> g_removed_died[kRemovedRing];  // beside the slot, written before it
 std::atomic<uint64_t> g_removed_head{0};
 uint64_t g_removed_tail = 0;  // co-op thread
 
-void note_server_removed(uint32_t key) {
+void note_server_removed(uint32_t key, bool died = false) {
     const uint64_t s = g_removed_head.fetch_add(1, std::memory_order_relaxed);
     const uint64_t tag = static_cast<uint32_t>(s + 1);
+    g_removed_died[s % kRemovedRing].store(died, std::memory_order_relaxed);
     g_removed_slots[s % kRemovedRing].store(tag << 32 | key, std::memory_order_release);
 }
 
@@ -214,7 +218,9 @@ bool removed_since(uint32_t key, uint64_t from) {
 SuppressSettings g_set;
 EnemyZoneMachine g_zone;
 bool g_lab_on = false, g_lab_key_was = false;
-std::atomic<bool> g_broken{false};  // the breaker tripped: no hiding for the rest of the session
+// The breaker tripped: no hiding for the rest of the session, or (copies lost) until the next connection.
+std::atomic<Broken> g_broken{kNotBroken};
+CopyTrust g_trust;  // co-op thread
 bool g_echo_told = false;
 
 enemy_load::ZoneRules rules_locked() { return {g_caution.load(), g_learnt}; }
@@ -255,6 +261,11 @@ void on_server_removal(const uint8_t* packet, uint16_t size) {
 
 // Holds `load` (one record) if it is a zone native, or a member of a camp
 // whose leader is held. True = do not deliver it.
+// The zone hides this enemy of ours. Caller holds the lock.
+bool zone_hides_locked(const std::optional<enemy_twin::Spawn>& spawn, uint64_t now) {
+    return g_set.lab || (spawn && g_twins.camp_here(*spawn, now));  // the lab has no host to send copies
+}
+
 bool decide(Bytes load, bool dry) {
     const auto head = enemy_load::read_head(load);
     if (!head) return false;
@@ -276,7 +287,7 @@ bool decide(Bytes load, bool dry) {
         const auto t = enemy_load::last_transform(load);
         if (!t) return false;
         d = enemy_load::flat_distance(t->pos, {g_center_x.load(), 0, g_center_z.load()});
-        if (!g_dropping || !zone || d > hide_radius()) {
+        if (!g_dropping || !zone || d > hide_radius() || !zone_hides_locked(spawn, now)) {
             // The host's copy of it is already here (not a member whose leader is in the client: the sweep takes
             // the whole camp).
             if (parent || !spawn || enemy_twin::ours_stays(*spawn, story_shared()) || !twins_act()) return false;
@@ -294,7 +305,7 @@ bool decide(Bytes load, bool dry) {
     });
     if (!member && g_breaker.note(identity, now, beside)) {
         // A spawner that keeps sending what it does not see: stop (co-op thread).
-        g_breaker_tripped = true;
+        g_breaker_tripped = kRespawns;
         g_dropping = false;
         return false;
     }
@@ -413,14 +424,15 @@ Counters g_count_logged;
 // arrival order (the leader came first). A member whose leader is no longer
 // held (it died, or the server removed it) is its own group: restore_tick cuts
 // the tie, for the client destroys one that names a parent it does not have
-// (eErrNoParentsNotExist). Groups go in the order their leaders came. Caller holds the lock.
+// (eErrNoParentsNotExist). So is one of g_ours_back: the rest of its camp has its copies. Groups go in the order
+// their leaders came. Caller holds the lock.
 std::deque<Group> held_groups_locked() {
     std::map<uint32_t, std::vector<std::pair<uint64_t, uint32_t>>> by_root;
     for (const auto& [k, h] : g_held) {
         uint32_t root = k;
-        for (int depth = 0; depth < 8; ++depth) {
+        for (int depth = 0; depth < 8 && !g_ours_back.count(root); ++depth) {
             const uint32_t parent = g_held.at(root).parent;
-            if (!parent || !g_held.count(parent)) break;
+            if (!parent || !g_held.count(parent) || g_ours_back.count(parent)) break;
             root = parent;
         }
         by_root[root].emplace_back(h.seq, k);
@@ -442,8 +454,9 @@ std::deque<Group> held_groups_locked() {
 }
 
 // What nothing hides any more comes back: g_restore is every held group that is neither of the zone (within what
-// the host relays) nor has a member whose copy is here. Worked out anew each time, so nothing stays hidden because
-// an event was missed: the zone kept hiding, up to 250 m away, enemies whose copy the host had dropped at 170 m.
+// the host relays, g_ours_back aside) nor has a member whose copy is here. Worked out anew each time, so nothing
+// stays hidden because an event was missed: the zone kept hiding, up to 250 m away, enemies whose copy the host had
+// dropped at 170 m.
 void plan_give_back(uint64_t now) {
     const bool zone = g_dropping && !g_dry;
     const float host = hide_radius();
@@ -455,7 +468,7 @@ void plan_give_back(uint64_t now) {
     for (Group& g : held_groups_locked()) {
         const Held& leader = g_held.at(g.leader);
         bool hide = false;
-        if (zone && leader.zone) {
+        if (zone && leader.zone && !g_ours_back.count(g.leader)) {
             std::optional<proto::Vec3> at = leader.pos;
             if (!at) {
                 if (const auto t = enemy_load::last_transform(leader.load)) at = t->pos;
@@ -475,6 +488,7 @@ void forget_held(const char* why) {
         for (const auto& [k, h] : g_held) g_twins.ours_gone(k);
         g_held.clear();
         g_first_spawn.clear();
+        g_ours_back.clear();
         g_held_count = 0;
     }
     g_restore.clear();
@@ -539,6 +553,7 @@ std::optional<proto::EnemyZoneMsg> apply(const EnemyZoneMachine::Step& st) {
         {
             Lock lock;
             g_dry_held.clear();
+            g_ours_back.clear();  // the next zone brings new copies
         }
         // The host's copies go here and now; the host removes its own on EnemyZone{off}.
         if (!g_dry && !lab) enemy_drop_copies_here();
@@ -586,7 +601,7 @@ bool fighting_or_fresh(uint32_t npc, uint64_t now, const std::map<uint32_t, std:
 void sweep(uint64_t now) {
     struct Info {
         uint32_t parent;
-        bool zone, twin;
+        bool zone, twin, back;  // back: the zone does not hide it (g_ours_back, or no copy of its camp is here yet)
         std::vector<uint32_t> children;
     };
     std::map<uint32_t, Info> natives;  // the living ones
@@ -598,7 +613,9 @@ void sweep(uint64_t now) {
     {
         Lock lock;
         for (const auto& [k, n] : g_natives) {
-            if (!g_dead.count(k)) natives[k] = {n.parent, n.zone, twin_hides_locked(k, n.spawn, now), n.children};
+            if (g_dead.count(k)) continue;
+            natives[k] = {n.parent, n.zone, twin_hides_locked(k, n.spawn, now),
+                          g_ours_back.count(k) != 0 || !zone_hides_locked(n.spawn, now), n.children};
         }
         fought = g_fought;
         arming = g_arming;
@@ -627,7 +644,7 @@ void sweep(uint64_t now) {
     for (const auto& [leader, group] : groups) {
         const Info& info = natives.at(leader);
         const bool twin = std::any_of(group.begin(), group.end(), [&](uint32_t k) { return natives.at(k).twin; });
-        if (!twin && (!g_zone.on() || !info.zone)) continue;
+        if (!twin && (!g_zone.on() || !info.zone || info.back)) continue;
         const auto pos = game::actor_world_position(leader);
         if (!pos || (!twin && distance_to_center(*pos) > radius)) continue;
         // Members the leader names that are in the client but not known here
@@ -839,20 +856,22 @@ void check_logins(uint64_t now) {
 void drain_server_removals() {
     const uint64_t head = g_removed_head.load(std::memory_order_acquire);
     if (head - g_removed_tail > kRemovedRing) g_removed_tail = head - kRemovedRing;
-    std::vector<uint32_t> keys;
+    std::vector<std::pair<uint32_t, bool>> keys;  // key, killed
     for (; g_removed_tail < head; ++g_removed_tail) {
         const uint64_t v = g_removed_slots[g_removed_tail % kRemovedRing].load(std::memory_order_acquire);
         const auto want = static_cast<uint32_t>(g_removed_tail + 1);
         const auto tag = static_cast<uint32_t>(v >> 32);
         if (tag == want) {
-            keys.push_back(static_cast<uint32_t>(v));
+            keys.emplace_back(static_cast<uint32_t>(v),
+                              g_removed_died[g_removed_tail % kRemovedRing].load(std::memory_order_relaxed));
         } else if (static_cast<int32_t>(tag - want) < 0) {
             break;  // not written yet: next tick
         }
     }
     if (keys.empty()) return;
     Lock lock;
-    for (uint32_t k : keys) {
+    for (const auto& [k, died] : keys) {
+        if (died) g_twins.ours_died(k);  // first, so that ours_gone() does not take it for a removal
         g_twins.ours_gone(k);
         g_first_spawn.erase(k);
         if (g_held.erase(k)) {
@@ -864,7 +883,24 @@ void drain_server_removals() {
     g_held_count = g_held.size();
 }
 
-// Which native each copy stands in for, among those held and those in the client.
+// The natives, held or in the client, that a copy may be paired with. `failed`: for a copy that will not be seen;
+// one that is back for another does not count again. Caller holds the lock.
+std::vector<std::pair<uint32_t, enemy_twin::Spawn>> ours_locked(bool failed) {
+    std::vector<std::pair<uint32_t, enemy_twin::Spawn>> ours;
+    const auto add = [&, shared = story_shared()](const auto& all) {
+        for (const auto& [k, n] : all) {
+            if (!n.spawn || g_dead.count(k) || enemy_twin::ours_stays(*n.spawn, shared)) continue;
+            if (!failed || !g_ours_back.count(k)) ours.emplace_back(k, *n.spawn);
+        }
+    };
+    add(g_held);
+    add(g_natives);
+    return ours;
+}
+
+// Which native each copy stands in for. Caller holds the lock.
+void match_twins_locked(bool failed = false) { g_twins.match(ours_locked(failed)); }
+
 void pair_twins(uint64_t now) {
     Lock lock;
     for (uint32_t k : g_twins.expire(now)) {
@@ -876,16 +912,19 @@ void pair_twins(uint64_t now) {
                                                            : "it comes back, once its camp has no copy left"));
     }
     g_any_twin = twins_act() && g_twins.any();
-    if (!g_any_twin) return;
-    std::vector<std::pair<uint32_t, enemy_twin::Spawn>> ours;
-    const auto add = [&, shared = story_shared()](const auto& all) {
-        for (const auto& [k, n] : all) {
-            if (n.spawn && !g_dead.count(k) && !enemy_twin::ours_stays(*n.spawn, shared)) ours.emplace_back(k, *n.spawn);
+    if (g_any_twin) match_twins_locked();
+    // The host's copy came after all: the zone hides ours again, or it would reappear after that copy's death.
+    std::erase_if(g_ours_back, [&](uint32_t k) { return g_twins.hides(k, now); });
+    if (!g_twins.any_failed()) return;
+    // Ours that loaded after its copy failed, and ours again after a zone went off.
+    for (uint32_t k : g_twins.stay(ours_locked(true))) {
+        if (!g_ours_back.insert(k).second) continue;
+        g_last_sweep = 0;
+        static uint32_t told = 0;
+        if (told++ < 50) {
+            queue_log(std::format("Suppress: our own 0x{:08X} stays: the host's copy of it could not be shown", k));
         }
-    };
-    add(g_held);
-    add(g_natives);
-    g_twins.match(ours);
+    }
 }
 
 void log_stats(uint64_t now) {
@@ -934,6 +973,10 @@ void update_hud() {
     } else if (g_zone.state() != EnemyZoneMachine::State::Off) {
         text = en ? "Your enemies (host's zone near)" : "Tus enemigos (zona del anfitrión cerca)";
     }
+    if (g_broken == kCopiesLost) {
+        text = en ? "Zone: off (the other player's enemies did not appear)"
+                  : "Zona: apagada (los enemigos del otro jugador no aparecieron)";
+    }
     Lock lock;
     g_hud = std::move(text);
 }
@@ -973,7 +1016,7 @@ bool suppress_filter_s2c(const uint8_t* packet, uint16_t size) {
         return false;
     }
     if (op == kOpNotifyHandleDeadAck && size == 5 + 19) {  // never given back as if alive
-        if (guarded_copy(head + 5, packet + 5, 4)) note_server_removed(u32_at(head + 5));
+        if (guarded_copy(head + 5, packet + 5, 4)) note_server_removed(u32_at(head + 5), true);
         return false;
     }
     if (op != kOpActorLoadDataAck || g_broken) return false;
@@ -1086,7 +1129,7 @@ void suppress_observe_s2c(const uint8_t* packet, size_t size) {
         case kOpNotifyHandleDeadAck: {
             if (n != 19) return;
             // Again here: the filter does not see it when loot_twin took the packet (it killed the one we hide).
-            note_server_removed(u32_at(p));
+            note_server_removed(u32_at(p), true);
             Lock lock;
             if (g_natives.count(u32_at(p)) && g_dead.size() < kMaxSmallSet) g_dead.insert(u32_at(p));
             return;
@@ -1192,11 +1235,14 @@ std::optional<proto::EnemyZoneMsg> suppress_tick(const ZoneInput& in) {
         g_dry = false;  // a real partner now
         g_echo_told = false;
     }
-    if (g_breaker_tripped.exchange(false) && !g_broken) {
-        g_broken = true;
-        log::warn("Suppress: BREAKER: the same enemies keep coming back (or too many loads a minute were "
-                  "dropped, or the host's copies do not get to their places): hiding is off for this session and "
-                  "your enemies are given back");
+    if (const Broken why = g_breaker_tripped.exchange(kNotBroken); why && !g_broken) {
+        g_broken = why;
+        log::warn("Suppress: BREAKER: {} and your enemies are given back",
+                  why == kCopiesLost
+                      ? std::format("{} of the host's enemies did not appear here and {} did: hiding is off until you "
+                                    "connect again", g_trust.lost, g_trust.placed)
+                      : std::string("the same enemies keep coming back (or too many loads a minute were dropped): "
+                                    "hiding is off for this session"));
         if (auto msg = apply(g_zone.stop(EnemyZoneMachine::Why::Stopped, true, now))) out = msg;
     }
     if (g_set.lab) {
@@ -1338,9 +1384,10 @@ void suppress_copy_shown(uint32_t copy, std::span<const uint8_t> load) {
     g_last_sweep = 0;
 }
 
-void suppress_copy_died(uint32_t copy) {
+void suppress_copy_died(uint32_t copy, std::span<const uint8_t> load) {
+    const auto at = load.empty() ? std::nullopt : enemy_twin::spawn_of(load);
     Lock lock;
-    g_twins.died(copy, now_ms());
+    g_twins.died(copy, now_ms(), at);
 }
 
 void suppress_copy_gone(uint32_t copy, bool for_good) {
@@ -1352,13 +1399,34 @@ void suppress_copy_gone(uint32_t copy, bool for_good) {
 void suppress_copies_reset() {
     Lock lock;
     g_twins.clear();
+    g_ours_back.clear();
     g_any_twin = false;
     g_last_sweep = 0;
+    g_trust = {};
+    Broken lost = kCopiesLost;
+    g_breaker_tripped.compare_exchange_strong(lost, kNotBroken);
+    if (g_broken == kCopiesLost) g_broken = kNotBroken;
 }
 
 void suppress_copy_placed(bool placed) {
-    static CopyTrust trust;
-    if (!trust.note(placed)) g_breaker_tripped = true;
+    if (!g_trust.note(placed)) g_breaker_tripped = kCopiesLost;
+}
+
+bool suppress_ours_back(uint32_t copy, std::span<const uint8_t> load) {
+    const auto spawn = enemy_twin::spawn_of(load);
+    if (!spawn || g_mode.load() == SuppressMode::Off) return false;
+    Lock lock;
+    const uint32_t was = g_twins.back_of(copy);  // asked twice for one copy: still the same one of ours
+    g_twins.loaded(copy, *spawn);  // one that never loaded has no pair yet
+    match_twins_locked(true);
+    const uint32_t ours = was ? was : g_twins.ours_of(copy);
+    g_twins.gone(copy, false);
+    g_any_twin = twins_act() && g_twins.any();
+    g_twins.failed(copy, *spawn, ours);
+    if (!ours) return false;
+    g_ours_back.insert(ours);
+    g_last_sweep = 0;
+    return true;
 }
 
 bool suppress_own_stays(uint32_t copy, std::span<const uint8_t> load) {

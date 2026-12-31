@@ -1,12 +1,15 @@
-// cdmp_relay.exe - the relay for transport=relay: players join a room with a
+// CrimsonTogetherRelay.exe - the relay for transport=relay: players join a room with a
 // room code instead of being Steam friends. It forwards sealed datagrams
 // inside each room (one host and up to 3 guests; 0.4.x clients get the old
 // two-player frames) and never sees what they say. Hosts can kick and ban
 // guests from their room (src/common/relay.h, docs/PHASE1_ROOMS.md).
+// The launcher of the player who hosts starts it on that player's own PC (launcher/OwnRelay.cs).
 //
-//   cdmp_relay [--port 37020] [--loopback] [--quiet]
+//   cdmp_relay [--port 37020] [--loopback] [--quiet] [--idle <seconds>]
 //
 // --loopback listens on 127.0.0.1 only (tests on one PC).
+// --idle ends the program when nothing on this PC has used it for so long. The host's lobby and the host's game both
+// send every 2 s, so it goes on while one of them is open; the friend's packets do not keep it.
 
 #include <windows.h>
 
@@ -36,6 +39,7 @@ int main(int argc, char** argv) {
     uint16_t port = 37020;
     bool loopback = false;
     bool quiet = false;
+    uint32_t idle_ms = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--port" && i + 1 < argc) {
@@ -44,8 +48,10 @@ int main(int argc, char** argv) {
             loopback = true;
         } else if (a == "--quiet") {
             quiet = true;
+        } else if (a == "--idle" && i + 1 < argc) {
+            idle_ms = static_cast<uint32_t>(std::atoi(argv[++i])) * 1000;
         } else {
-            std::printf("cdmp_relay [--port 37020] [--loopback] [--quiet]\n");
+            std::printf("cdmp_relay [--port 37020] [--loopback] [--quiet] [--idle <seconds>]\n");
             return a == "--help" || a == "-h" ? 0 : 1;
         }
     }
@@ -76,6 +82,8 @@ int main(int argc, char** argv) {
     std::vector<net::relay::RelayCore::Out> out;
     std::vector<uint8_t> buf(net::relay::kHeader + net::relay::kMaxPayload + 1);
     uint32_t last_expire = now_ms();
+    uint32_t last_here = now_ms();
+    uint32_t last_turn = now_ms();
     uint32_t last_report = now_ms();
     size_t last_rooms = 0;
 
@@ -83,8 +91,13 @@ int main(int argc, char** argv) {
         net::Endpoint from;
         if (auto n = sock.recv_from(from, buf, 200)) {
             core.on_datagram(from, {buf.data(), *n}, now_ms(), out);
+            if (from.is_loopback()) last_here = now_ms();
         }
         const uint32_t now = now_ms();
+        // The PC slept, and the clock ran on: nobody could speak, so the wait starts again.
+        if (now - last_turn > 2000) last_here = now;
+        last_turn = now;
+        if (idle_ms != 0 && now - last_here >= idle_ms) break;
         if (now - last_expire >= 1000) {
             last_expire = now;
             core.expire(now, out);

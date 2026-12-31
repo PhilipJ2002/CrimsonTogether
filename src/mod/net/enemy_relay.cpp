@@ -206,6 +206,10 @@ struct WaitingCopy {
     bool after_us = false;           // it aimed at us: it loads before the others
     uint64_t look_again_ms = 0;      // must_wait() said no: not asked again before this
     bool back = false;               // loaded, and queued to be removed and wait again
+    uint64_t idle_since_ms = 0;      // near us, with no action to load with
+    bool ours_back = false;          // so long that ours stands there again meanwhile
+    uint64_t came_ms = 0;
+    const char* held_by = "its turn";  // what it waited for last
     std::span<const uint8_t> load() const { return std::span(spawn).subspan(8, u32_at(spawn.data() + 4)); }
 };
 std::map<uint32_t, WaitingCopy> g_copies;   // the copies loaded here, by key
@@ -437,31 +441,6 @@ uint32_t residual_key_locked(const Bytes& v, size_t from, uint32_t self, size_t*
     return 0;
 }
 
-// Removes the list of gimmicks docked on the enemy (03 04 FF FF FF FF | u32 n
-// | n keys, 1-8 keys that are all type-7 loads we saw); n becomes 0. Returns
-// how many keys went.
-int strip_docked_gimmicks(Bytes& load) {
-    static const uint8_t kHead[6] = {0x03, 0x04, 0xFF, 0xFF, 0xFF, 0xFF};
-    std::lock_guard lock(g_mutex);
-    for (size_t i = 5; i + 10 <= load.size(); ++i) {
-        if (std::memcmp(load.data() + i, kHead, sizeof kHead) != 0) continue;
-        const uint32_t n = u32_at(load.data() + i + 6);
-        if (n < 1 || n > 8 || i + 10 + 4 * n > load.size()) continue;
-        bool all_gimmicks = true;
-        for (uint32_t j = 0; j < n && all_gimmicks; ++j) {
-            const auto k = g_known.find(u32_at(load.data() + i + 10 + 4 * j));
-            all_gimmicks = k != g_known.end() && k->second == 7;
-        }
-        if (!all_gimmicks) continue;
-        const uint32_t zero = 0;
-        std::memcpy(load.data() + i + 6, &zero, 4);
-        load.erase(load.begin() + static_cast<ptrdiff_t>(i + 10),
-                   load.begin() + static_cast<ptrdiff_t>(i + 10 + 4 * n));
-        return static_cast<int>(n);
-    }
-    return 0;
-}
-
 // Turns `load` (keys already translated) into a solo enemy named only by
 // `copy`. False (with `why`) when it cannot be done safely: then it is not sent.
 bool sanitize_load(Bytes& load, uint32_t copy, std::string& why) {
@@ -507,7 +486,11 @@ bool sanitize_load(Bytes& load, uint32_t copy, std::string& why) {
     // load of type 7 socketed on it): 03 04 FF FF FF FF | u32 n | n keys. The
     // copy goes without them; before, such enemies were not copied at all and
     // fought unseen (Blinding Arrow 52666 and 52669, Shadow test 7 Oct).
-    const int docked = strip_docked_gimmicks(load);
+    const int docked = enemy_load::strip_docked(load);
+    if (docked < 0) {
+        why = "an item in its hand is written in a form we cannot read";
+        return false;
+    }
     // 4) record length
     const uint16_t len = static_cast<uint16_t>(load.size() - 2);
     std::memcpy(load.data(), &len, 2);
@@ -856,7 +839,7 @@ void learn_faction_locked(uint32_t key) {
     auto l = g_loads.find(key);
     if (l == g_loads.end() || l->second.size() < 0x20 || l->second[2] != 3) return;
     const uint32_t faction = u32_at(l->second.data() + 0x1C);
-    if (!faction || enemy_load::is_table_hostile_faction(faction) || g_learnt_factions.size() >= kMaxLearntFactions ||
+    if (!enemy_load::may_learn_faction(faction) || g_learnt_factions.size() >= kMaxLearntFactions ||
         std::find(g_learnt_factions.begin(), g_learnt_factions.end(), faction) != g_learnt_factions.end()) {
         return;
     }
@@ -1962,6 +1945,23 @@ bool check_spawn(uint32_t copy, const Bytes& spawn, Bytes& load, Bytes& action, 
 
 std::optional<proto::Vec3> spawn_place(const Bytes& spawn);
 
+// Nobody will see this copy: ours stands there again, and too many of them end the hiding.
+void copy_failed(const WaitingCopy& w) {
+    static uint64_t logged = 0;
+    suppress_copy_placed(false);
+    const bool ours = suppress_ours_back(w.copy, w.load());
+    if (!w.dead.empty()) suppress_copy_died(w.copy, w.load());  // it died while waiting: its camp stays hidden
+    if (log_turn(logged)) {
+        log::info("Enemy relay: copy 0x{:08X} failed: {}", w.copy,
+                  ours ? "our own enemy of the same spawn comes back" : "we have none of the same spawn");
+    }
+}
+void copy_failed(uint32_t copy) {
+    const auto here = g_copies.find(copy);
+    if (here == g_copies.end() || std::count(g_remove_queue.begin(), g_remove_queue.end(), copy)) return;  // it did
+    copy_failed(here->second);
+}
+
 // 0.5.96: riders put back to wait for an action on foot (appended to g_waiting after load_waiting's loop).
 std::vector<WaitingCopy> g_ride_requeue;
 uint32_t g_ride_waits = 0;
@@ -1985,6 +1985,7 @@ void load_copy(WaitingCopy& w) {
             }
         }
         if (log_turn(g_refused_logged)) log::warn("Enemy relay: copy 0x{:08X} refused: {}", w.copy, why);
+        copy_failed(w);
         return;
     }
     const uint32_t variant = u32_at(load.data() + 0x18);
@@ -1995,10 +1996,12 @@ void load_copy(WaitingCopy& w) {
                       "wrong here before",
                       w.copy, variant, place->x, place->y, place->z);
         }
+        suppress_ours_back(w.copy, w.load());  // it counted as failed the first time
+        if (!w.dead.empty()) suppress_copy_died(w.copy, w.load());
         return;
     }
     Bytes actions = action, sent_load = load;
-    if (!puppet_spawn_enemy(w.copy, std::move(load), std::move(action), w.pos)) return;
+    if (!puppet_spawn_enemy(w.copy, std::move(load), std::move(action), w.pos)) return copy_failed(w);
     {
         ActionWatch watch;
         watch.actions = std::move(actions);
@@ -2026,6 +2029,7 @@ const char* must_wait(const WaitingCopy& w) {
                                   !boss && suppress_own_stays(w.copy, w.load()));
 }
 constexpr uint64_t kLookAgainMs = 1000;
+constexpr uint64_t kIdleWaitMs = 8000;  // the host sends a copy's actions as they happen; an enemy at rest has few
 uint64_t g_wait_logged = 0;
 
 // Loads the copies whose turn came: we are in the world, the key's previous
@@ -2080,27 +2084,46 @@ std::optional<proto::Vec3> spawn_now(const Bytes& spawn) {
 // copies came with "0 recent actions", 7 Oct 17:46:35). It waits for its
 // first relayed StartAction (enemy_on_event).
 void load_waiting() {
-    if (g_waiting.empty() || !capture_game_clock_decided() || !capture_game_clock_ms()) return;
+    if (g_waiting.empty()) return;
+    const auto all_wait = [](const char* why) {
+        for (WaitingCopy& w : g_waiting) w.held_by = why;
+    };
+    if (!capture_game_clock_decided() || !capture_game_clock_ms()) return all_wait("the game's clock");
     const auto me = my_position();
-    if (!me) return;
+    if (!me) return all_wait("our own place");
     // Loading (the tunnel walk into the world): our actor is parked at
     // (0, 1000, 0) (both of Shadow's crashes, 7 Oct).
-    if (std::fabs(me->x) < 50.0f && std::fabs(me->z) < 50.0f && std::fabs(me->y - 1000.0f) < 50.0f) return;
+    if (std::fabs(me->x) < 50.0f && std::fabs(me->z) < 50.0f && std::fabs(me->y - 1000.0f) < 50.0f) {
+        return all_wait("our loading");
+    }
     const uint64_t now = now_ms();
     std::stable_sort(g_waiting.begin(), g_waiting.end(), [&](const WaitingCopy& a, const WaitingCopy& b) {
         return load_turn(a.after_us, a.pos, *me) < load_turn(b.after_us, b.pos, *me);
     });
     for (auto it = g_waiting.begin(); it != g_waiting.end();) {
         if (it->pos && enemy_load::flat_distance(*it->pos, *me) > kMaxLoadDistance) {
+            it->held_by = "the distance";
             ++it;
             continue;
         }
         if (!spawn_actions(it->spawn)) {
+            it->held_by = "its first action";
+            if (!it->idle_since_ms) it->idle_since_ms = now;
+            if (!it->ours_back && it->dead.empty() && now - it->idle_since_ms >= kIdleWaitMs) {
+                it->ours_back = true;  // not a failure: a rider may wait for minutes, and hides ours again once it loads
+                const bool ours = suppress_ours_back(it->copy, it->load());
+                if (log_turn(g_wait_logged)) {
+                    log::info("Enemy relay: copy 0x{:08X} \"{}\" has had no action to load with for {} s{}", it->copy,
+                              enemy_load::name(it->load()), kIdleWaitMs / 1000,
+                              ours ? "; ours comes back meanwhile" : "");
+                }
+            }
             ++it;
             continue;
         }
         if (auto r = g_removed_at.find(it->copy); r != g_removed_at.end()) {
             if (now - r->second < kCopyQuarantineMs) {
+                it->held_by = "the removal of its last copy";
                 ++it;
                 continue;
             }
@@ -2112,6 +2135,7 @@ void load_waiting() {
         }
         if (const char* why = must_wait(*it)) {
             if (!it->dead.empty()) {  // it died meanwhile: nothing to see any more
+                suppress_copy_died(it->copy, it->load());
                 it = g_waiting.erase(it);
                 continue;
             }
@@ -2119,12 +2143,17 @@ void load_waiting() {
                 log::info("Enemy relay: copy 0x{:08X} \"{}\" waits: {}", it->copy, enemy_load::name(it->load()), why);
             }
             it->look_again_ms = now + kLookAgainMs;
+            it->held_by = why;
             ++it;
             continue;
         }
         if (!g_load_rate.take(now)) break;
         WaitingCopy w = std::move(*it);
         it = g_waiting.erase(it);
+        if (now - w.came_ms > 2000 && log_turn(g_wait_logged)) {
+            log::info("Enemy relay: copy 0x{:08X} loads {:.1f} s after it came; it waited for {}", w.copy,
+                      static_cast<double>(now - w.came_ms) / 1000.0, w.held_by);
+        }
         load_copy(w);
     }
     for (WaitingCopy& w : g_ride_requeue) g_waiting.push_back(std::move(w));
@@ -2218,13 +2247,13 @@ namespace {
 constexpr uint64_t kLootKeepMs = 120000;
 std::map<uint32_t, uint64_t> g_kept_corpses;  // copy -> when its removal came
 
-void remove_copy_now(uint32_t copy) {
+void remove_copy_now(uint32_t copy, bool by_host = true) {
     g_kept_corpses.erase(copy);
     g_action_watch.erase(copy);
     horse_diag_forget_copy(copy);
     const auto here = g_copies.find(copy);
     if (here == g_copies.end()) return;
-    suppress_copy_gone(copy, !here->second.back);
+    suppress_copy_gone(copy, by_host && !here->second.back);
     g_copies.erase(here);
     g_copy_variant.erase(copy);
     g_copy_place.erase(copy);
@@ -2258,7 +2287,7 @@ void remove_paced_tick() {
         g_last_paced_remove = now;
         WaitingCopy again;
         if (here->second.back) again = here->second;
-        remove_copy_now(copy);
+        remove_copy_now(copy, false);  // our own removal: the host's copy lives on
         if (again.back) {
             again.back = false;
             g_waiting.push_back(std::move(again));
@@ -2322,6 +2351,7 @@ void enemy_on_spawn(const std::vector<uint8_t>& bytes) {
     const size_t actions = spawn_actions(bytes);  // the newest is the last
     g_waiting.push_back({copy, bytes, {}, {}, 0, spawn_now(bytes),
                          actions && aims_at_us(bytes.data() + 8 + n + (actions - 1) * kStartActionReqSize)});
+    g_waiting.back().came_ms = now_ms();
     load_waiting();
 }
 
@@ -2355,6 +2385,7 @@ void actions_tick() {
             }
         }
         mark_bad_enemy(copy);
+        copy_failed(copy);
         remove_copy_paced(copy);
     }
     const uint64_t now = now_ms();
@@ -2364,6 +2395,7 @@ void actions_tick() {
     last_tick = now;
     if (puppet_local_paused() || sniffer_world_loading()) {
         for (auto& [copy, w] : g_action_watch) w.loaded_at += step, w.next_at += step;
+        for (auto& [copy, at] : g_report_due) at += step;
         return;
     }
     std::vector<uint32_t> gave_up, never;
@@ -2420,6 +2452,7 @@ void actions_tick() {
                       copy, kMaxResends);
         }
         mark_bad_enemy(copy);
+        copy_failed(copy);
         remove_copy_paced(copy);
     }
     for (uint32_t copy : never) {
@@ -2427,6 +2460,7 @@ void actions_tick() {
             log::warn("Enemy relay: copy 0x{:08X} was never updated by the game {} s after loading (not made); removed",
                       copy, kNeverUpdatedMs / 1000);
         }
+        copy_failed(copy);
         remove_copy_paced(copy);
     }
 }
@@ -2470,7 +2504,7 @@ void enemy_tick() {
                 continue;
             }
             log::warn("Enemy relay: copy 0x{:08X} still not placed after {} looks ({:.0f} m short, on the way from "
-                      "the map origin); removed, ours comes back",
+                      "the map origin); removed",
                       copy, tries, d);
             lost.push_back(copy);
         } else if (verdict == copy_place::Verdict::Elsewhere) {
@@ -2484,11 +2518,11 @@ void enemy_tick() {
     // Every copy of 1.0.0.4090 that was looked at on the second evening (3) stayed at the map origin, and ours was
     // hidden for it: nobody to see, on the spot where the other player fought.
     for (uint32_t copy : lost) {
-        suppress_copy_placed(false);
+        copy_failed(copy);
         remove_copy_paced(copy);
     }
     for (uint32_t copy : wrong) {
-        suppress_copy_placed(false);
+        copy_failed(copy);
         const auto v = g_copy_variant.find(copy);
         const proto::Vec3 place = g_copy_place[copy];
         if (v != g_copy_variant.end() && v->second && g_bad_enemies.size() < kMaxBadEnemies) {
@@ -2512,11 +2546,15 @@ void enemy_on_state(const std::vector<uint8_t>& bytes, uint64_t delay_ms) {
     const auto here = g_copies.find(copy);
     if (here == g_copies.end()) {
         // Still waiting for its turn: applied once it is loaded.
+        bool waiting = false;
         for (WaitingCopy& w : g_waiting) {
             if (w.copy != copy) continue;
             (op == kOpVaryHPAck ? w.hp : w.dead) = bytes;
             w.state_delay_ms = delay_ms;
+            waiting = true;
         }
+        // One that failed: its camp stays hidden all the same.
+        if (!waiting && op == kOpNotifyHandleDeadAck) suppress_copy_died(copy);
         return;
     }
     if (op == kOpVaryHPAck) here->second.hp = bytes;  // it may have to wait again
@@ -2624,7 +2662,11 @@ void enemy_drop_copies_here() {
 void enemy_on_remove(const std::vector<uint8_t>& bytes) {
     for (size_t i = 0; i + 4 <= bytes.size(); i += 4) {
         const uint32_t copy = u32_at(bytes.data() + i);
-        std::erase_if(g_waiting, [&](const WaitingCopy& w) { return w.copy == copy; });
+        std::erase_if(g_waiting, [&](const WaitingCopy& w) {
+            if (w.copy != copy) return false;
+            if (!w.dead.empty()) suppress_copy_died(copy, w.load());  // before gone(), which would forget it
+            return true;
+        });
         const auto here = g_copies.find(copy);
         if (here == g_copies.end()) suppress_copy_gone(copy, true);
         if (here == g_copies.end() || g_kept_corpses.count(copy)) continue;

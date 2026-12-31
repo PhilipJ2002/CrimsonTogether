@@ -14,8 +14,8 @@ namespace Cdmp.Launcher;
 /// </summary>
 internal sealed partial class Anonymizer
 {
-    // Kept as they are: loopback, "any", and the relay we all use (useful in a report and not anyone's own address).
-    private static readonly HashSet<string> KeepIps = ["127.0.0.1", "0.0.0.0", "255.255.255.255", Settings.DefaultRelay.Split(':')[0]];
+    // Kept as they are: loopback and "any" are nobody's own address.
+    private static readonly HashSet<string> KeepIps = ["127.0.0.1", "0.0.0.0", "255.255.255.255"];
 
     private readonly Dictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _ids = [];
@@ -171,7 +171,7 @@ internal static class Diagnose
         "codes were taken out of these files.\r\n";
 
     /// <summary>Builds the zip at <paramref name="zipPath"/>; returns what went in (for the status line).</summary>
-    public static List<string> Build(string zipPath, string? bin, string playerName, string launcherVersion, Anonymizer? anon = null)
+    public static List<string> Build(string zipPath, string? bin, string playerName, string launcherVersion, Anonymizer? anon = null, string connection = "")
     {
         anon ??= new Anonymizer();
         anon.AddName(playerName);
@@ -180,7 +180,7 @@ internal static class Diagnose
             foreach (var f in GameFiles)
                 if (ReadText(Path.Combine(bin, f)) is { } t) texts.Add((f, t));
         if (ReadText(Settings.FilePath) is { } lj) texts.Add(("launcher.json", DropPersonal(lj)));
-        texts.Add(("versions.txt", Versions(bin, launcherVersion)));
+        texts.Add(("versions.txt", $"{Versions(bin, launcherVersion)}{connection}\r\n"));
         texts.Add(("other-mods.txt", OtherModsText(bin)));
 
         foreach (var (_, t) in texts) anon.Learn(t);   // every name first: the same numbering in every file

@@ -13,7 +13,7 @@ internal static class PairTests
 
     public static void Run(Action<bool, string> check)
     {
-        var exe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\build\bin\RelWithDebInfo\cdmp_relay.exe"));
+        var exe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\build\bin\RelWithDebInfo\CrimsonTogetherRelay.exe"));
         if (!File.Exists(exe))
         {
             Console.WriteLine($"skipped: two launchers against the real relay (no {exe})");
@@ -312,6 +312,7 @@ internal static class PairTests
         {
             var model = new Model(Settings)
             {
+                FindLines = () => [Scene.Vpn], OwnRelay = null, RelayAt = Cable.Address,  // the line through the VPN
                 FindGame = () => Bin, GameRuns = () => GameRuns, GameCheckEvery = TimeSpan.FromMilliseconds(50),
                 Run = _ =>
                 {
@@ -377,7 +378,7 @@ internal static class PairTests
 
         private async Task<Side> Open(Side side)
         {
-            side.Settings.Relay = side.Cable.Address;
+            side.Settings.ToldFirewall = true;
             _sides.Add(side);
             await side.OpenAsync();
             return side;

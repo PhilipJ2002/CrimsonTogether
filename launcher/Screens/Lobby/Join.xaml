@@ -21,11 +21,11 @@
         </StackPanel>
         <StackPanel Canvas.Left="290" Canvas.Top="78" Width="540">
             <l:Spaced Text="Join a friend" Style="{StaticResource JoinTitle}" TextAlignment="Center" />
-            <TextBlock Text="Your friend hosts and sends you a code. Paste it here." Style="{StaticResource Text18}" TextAlignment="Center" Margin="0,4,0,0" />
+            <TextBlock Text="Your friend hosts and sends you an invite. Paste it here." Style="{StaticResource Text18}" TextAlignment="Center" Margin="0,4,0,0" />
         </StackPanel>
 
-        <TextBlock Text="Your friend's code" Style="{StaticResource Text}" FontWeight="Medium" Foreground="{StaticResource Ivory}" Canvas.Left="324" Canvas.Top="192" />
-        <TextBox x:Name="Code" Style="{StaticResource CodeField82}" l:Ui.Hint="Paste the code here" AutomationProperties.Name="Your friend's code" Canvas.Left="324" Canvas.Top="221" TextChanged="OnTyped" />
+        <TextBlock Text="Your friend's invite" Style="{StaticResource Text}" FontWeight="Medium" Foreground="{StaticResource Ivory}" Canvas.Left="324" Canvas.Top="192" />
+        <TextBox x:Name="Code" Style="{StaticResource CodeField82}" l:Ui.Hint="Paste the invite here" AutomationProperties.Name="Your friend's invite" Canvas.Left="324" Canvas.Top="221" TextChanged="OnTyped" />
         <DockPanel Canvas.Left="324" Canvas.Top="312" Width="472" MinHeight="44">
             <Button x:Name="FirstPaste" DockPanel.Dock="Right" Style="{StaticResource Go}" l:Ui.Ground="ground-go-132x44-46" MinWidth="132" MinHeight="44" Padding="24,0" FontSize="20" Content="Paste" Click="OnButton" />
             <Button x:Name="Right" DockPanel.Dock="Right" Margin="18,0,0,0" Click="OnButton" />

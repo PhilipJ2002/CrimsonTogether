@@ -2,7 +2,7 @@
 
 Play **Crimson Desert** (PC, Steam) together with one friend. Each of you plays in your own save and
 sees the other as a character in your world. You fight the same enemies, and if you both want it,
-you share quests and boss fights.
+you share quests.
 
 This is an unofficial, early test version, made for two friends and without support. Most of it has never been
 tried in the real game yet. Expect bugs, and do not use it with a save you cannot lose.
@@ -12,24 +12,28 @@ tried in the real game yet. Expect bugs, and do not use it with a save you canno
 - Crimson Desert on Steam, version **1.0.0.4090**, on Windows 10 or 11. With any other version the mod
   switches itself off and the game runs normally.
 - The **same version of this mod**. Take it from the same release.
+- **One network for your two PCs.** [Radmin VPN](https://www.radmin-vpn.com) is free and works well: you both install and
+  open it, one of you creates a network there, the other one joins it. If you have Tailscale, Hamachi or
+  ZeroTier already, that works too, and in the same home you need nothing.
 
 ## Install and meet
 
 1. Download the zip from the newest release on this page, unpack it and open the launcher (`CrimsonTogether.exe`).
    It finds the game and puts the mod in when you start. Windows may warn about an unknown publisher,
    because the file is not signed.
-2. One of you chooses **Host a game** and sends the code to the other. The one who is less far in the
-   story should host.
-3. The other one chooses **Join a friend** and pastes the code.
+2. One of you chooses **Host a game**, presses **Copy invite** and sends it to the other. The one who is less
+   far in the story should host. Windows asks the host once whether Crimson Together may use the network: press
+   **Allow**, and tick private **and** public if there are boxes.
+3. The other one chooses **Join a friend** and pastes the whole message.
 4. You are now both in the lobby. It shows whether your mod, game and settings fit together. Both
    press **I am ready**, then the host presses **Start together**.
 5. Both load your save. You see each other once you are both in the world and near each other. If you
    are far apart, travel to the same place.
 
-Always start the game from the launcher when you play together. Next time the same code still works.
+Always start the game from the launcher when you play together. Next time the same invite still works.
 A plan for the first session: [docs/FIRST-EVENING.md](docs/FIRST-EVENING.md).
 
-## Sharing quests and boss fights
+## Sharing quests
 
 This is **off** until you both turn it on, each in your own launcher under **Co-op settings**. It is new:
 **try it first on a save you can lose.**
@@ -37,8 +41,11 @@ This is **off** until you both turn it on, each in your own launcher under **Co-
 - It changes your own save. The mod first copies both save folders, and shares nothing before that
   worked. In a brand-new game, save once, close the game and start it again.
 - **Who hosts?** The one who is less far in the story.
-- The host leads: quest steps the host does also count for the guest, not the other way round. Boss
-  fights count for both.
+- The host leads: quest steps the host does also count for the guest, not the other way round.
+- Bosses are not properly shared: the guest may see the host's boss next to their own, or instead of it, and
+  it may fall for only one of you. If that happens, the host can press Ctrl+F7 to stop sending enemies, and
+  again after the fight. With quest sharing on, the host's win can still move the guest's quest on, or leave
+  it stuck. Both save before a boss; if the guest's quest jumps, close the game and do not play on in that save.
 - Changes count from the next start out of the launcher.
 
 ## Getting an old save back
@@ -86,6 +93,9 @@ To give an item, throw it away next to your friend.
 - While one of you is in **another area** (a dungeon, a dream, a boss's own place), nothing of the world
   is shared until you meet again.
 - While your friend rides, their character can freeze and reload.
+- **Bosses** are not properly shared: the guest may see the host's boss next to their own, or instead of it,
+  and it may fall for only one of you. If that happens, the host can press Ctrl+F7 to stop sending enemies,
+  and again after the fight.
 - Equipment, and items that do not stack, cannot be given.
 - After an update of the game the mod stays off until there is a new version of it.
 
@@ -93,8 +103,12 @@ To give an item, throw it away next to your friend.
 
 - **No panel and no notices, but co-op works:** after a graphics crash the mod keeps its panel off. Delete
   `CrimsonTogether_overlay_off.txt` in the game's `bin64` folder and start again.
-- **You do not find each other:** check that you both have the same version and the same code, and that the
-  guest used **Join a friend**.
+- **"No answer yet":** the host opens the lobby first. In Radmin VPN you both have to be in the same network
+  and see each other as connected. On the host's PC the Windows firewall has to allow Crimson Together, private
+  **and** public: open "Allow an app through Windows Firewall", press **Change settings** and tick both. If it is not
+  in the list, press **Allow another app** and pick `%APPDATA%\CrimsonTogether\CrimsonTogetherRelay.exe`.
+- **You still do not find each other:** you both need the same version, and the guest the newest invite.
+  An old invite is only a code without an address: ask for a new one.
 - **"Another mod's winmm.dll":** another mod uses the same loader file. Remove that mod first.
 - **Play alone without the mod, or take it out:** **Turn off** or **Remove** in the launcher, under
   **This PC and help**.
@@ -103,15 +117,15 @@ To give an item, throw it away next to your friend.
 
 ## Privacy
 
-What is sent, to whom and when: [PRIVACY.md](PRIVACY.md). When you play with a code, a relay server passes your
-encrypted game traffic on. That server does not belong to the makers of this version, and it sees the IP
-address of both of you.
+What is sent, to whom and when: [PRIVACY.md](PRIVACY.md). You play from PC to PC, there is no game server. Only the
+VPN you chose carries your encrypted game traffic.
 
 ## Building it yourself
 
 You need Windows x64, Visual Studio 2022 (or its Build Tools) with "Desktop development with C++", and
 the .NET SDK for the launcher. `.\scripts\build.ps1` builds the mod and runs its tests,
-`.\scripts\package_release.ps1` makes the zip. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you change
+`.\scripts\package_release.ps1` makes the zip. The launcher carries the mod and the small program the two PCs meet at:
+copy `CrimsonTogether.asi` and `CrimsonTogetherRelay.exe` from `build\bin\RelWithDebInfo` to `dist` before you build it. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you change
 anything.
 
 ## Credit and licence

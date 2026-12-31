@@ -126,8 +126,9 @@ internal sealed partial class ThisPC : UserControl
     private void OnPrivacy(object sender, RoutedEventArgs e) => _ = _shell.Ask(new Dialog
     {
         Title = L.T("What leaves this PC"), Yes = L.T("All right"),
-        Content = L.T("The lobby and the game reach your friend through a relay on the internet. It sees your IP address, but it cannot read what you send: that is locked with your code.\n\n"
-            + "Your friend sees your name, your co-op settings and your character, and your quests while you both share them.\n\n"
+        Content = L.T("The lobby and the game go from your PC to your friend's, through the network you two share. There is no game server.\n\n"
+            + "Radmin VPN, or the VPN you chose, carries it, perhaps through its own servers. It sees your two PCs, but not what you send: that is locked with your code.\n\n"
+            + "Your friend sees your address in that network, your name, your co-op settings and your character, and your quests while you both share them.\n\n"
             + "Discord learns that you play Crimson Together, unless you turn that off.\n\n"
             + "Nothing else is sent: no logs, no statistics."),
     });

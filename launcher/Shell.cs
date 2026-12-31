@@ -8,7 +8,7 @@ namespace Cdmp.Launcher;
 /// <summary>Everything the window can show; Screens/ has a control for each (MainWindow.Pages).</summary>
 internal enum Screen
 {
-    Home, HomeFirst, HomeFriend, GameMissing, NoLink,
+    Home, HomeFirst, HomeFriend, GameMissing, NoLine, NoLink,
     Join, Host, HostFirst, Here, HereWait, HereFriend, Problem, Ready, Countdown, Playing, PlayingAlone,
     Coop, ThisPC, Licences,
 }
@@ -24,7 +24,7 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
     private readonly DiscordStatus _discord;
     private readonly Lobby _lobby;
     private Screen? _page;  // chosen in the title bar or on This PC; null = what the state says
-    private bool _joining, _connected, _starting, _alone;
+    private bool _joining, _noLine, _connected, _starting, _alone;
     private (object? Mine, object? Theirs) _choices;
     private DateTimeOffset? _playingSince;
 
@@ -34,7 +34,7 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
     {
         (Model, _discord) = (model, discord);
         Checks = LobbyChecks.Compare(model.Info(false), null, IsHost);
-        _lobby = new Lobby(model.Settings.Relay, model.Info(false));
+        _lobby = new Lobby(model.Info(false));
         model.Changed += Update;
         // The lobby speaks on its own thread. What it says is read when the window gets to it: by then the player may have left.
         _lobby.Changed += () => _ui.BeginInvoke(() => Hear(_lobby.State, _lobby.Friend, _lobby.CountdownSeconds));
@@ -47,6 +47,7 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
         _newsEnds?.Stop();
         _lookEnds?.Stop();
         _lobby.Dispose();
+        if (!_starting) Model.Close();
         _discord.Dispose();
     }
 
@@ -77,7 +78,12 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
     {
         Notice(state, friend, seconds);
         (LobbyState, Friend, Seconds) = (state, friend, seconds);
-        if (state is LobbyState.Waiting or LobbyState.Together or LobbyState.CodeInUse) _connected = true;
+        if (state is LobbyState.Waiting or LobbyState.Together or LobbyState.CodeInUse)
+        {
+            if (!_connected && !IsHost) _ = Model.PingAsync();
+            _connected = true;
+        }
+        if (IsHost) Model.PingMs = friend?.PingMs;
         if (friend != null) Model.Met(friend.Name);
         if (seconds != null)
         {
@@ -90,6 +96,14 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
 
     private void Update()
     {
+        // The VPN is there now: on with what the player wanted. Or it went: then the friend's address is a stranger's on the internet.
+        // Not while they play: the game is on the same line, and the lobby may only be behind it.
+        if (_noLine ? Model.Line != null : !IsHost && LobbyState != LobbyState.Off && Model is { Line: null, GameRun: GameRun.Closed } && !_starting)
+        {
+            Enter();
+            return;
+        }
+        if (LobbyState == LobbyState.Off) (Model.PingMs, Model.Pinged) = (null, false);  // an answer that came after the lobby was left
         if (Model.GameRun == GameRun.Closed) _playingSince = null;
         else _playingSince ??= DateTimeOffset.Now;
         if (Model.GameRun == GameRun.Closed && !_starting) _alone = false;
@@ -121,7 +135,7 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
         Enter();
     }
 
-    /// <summary>I join with the code in the text (a whole invite is fine); null = the same code as last time. False = no code in it.</summary>
+    /// <summary>I join with the invite in the text; null = the same friend as last time. False = no invite in it.</summary>
     public bool JoinLobby(string? text = null)
     {
         if (!Model.Join(text ?? Settings.JoinCode ?? "")) return false;
@@ -130,14 +144,32 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
         return true;
     }
 
-    /// <summary>Goes in anew with the code of my role: "Try again", and after a new code of my own.</summary>
+    /// <summary>Goes in anew with the code of my role: "Try again", and after a new code of my own. Without a network to the friend it waits for one.</summary>
     public void Enter()
     {
+        _noLine = Model.Line == null;
+        if (!_noLine && IsHost && !Settings.ToldFirewall)
+        {
+            _ = TellFirewallAsync();
+            return;
+        }
         (_page, _connected, Ready) = (null, false, false);
+        (Model.PingMs, Model.Pinged) = (null, false);
         NoticeEntered();
         _lobby.Mine = Model.Info(false);
-        _lobby.Open(Model.LobbyCode!, IsHost);
+        if (_noLine) _lobby.Close();
+        else _lobby.Open(Model.Relay, Model.LobbyCode!, IsHost);
+        if (IsHost && !_noLine) _ = Model.OpenRelayAsync();  // the lobby keeps trying until it is there
         Hear(_lobby.State, null, null);
+    }
+
+    /// <summary>Windows asks as soon as the relay starts for the first time: who does not expect that presses Cancel, and is never asked again.</summary>
+    private async Task TellFirewallAsync()
+    {
+        if (!await Ask(Questions.FirewallAsks())) return;
+        Settings.ToldFirewall = true;
+        Model.Save();
+        Enter();
     }
 
     /// <summary>A new code of my own. The old one stops working, so the lobby opens anew.</summary>
@@ -151,7 +183,7 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
     public void Leave(bool toCode = false)
     {
         _lobby.Close();
-        (_page, _joining, Ready) = (null, toCode, false);
+        (_page, _joining, _noLine, Ready) = (null, toCode, false, false);
         Hear(LobbyState.Off, null, null);
     }
 
@@ -222,7 +254,8 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
     /// <summary>What the first tab shows, whatever is shown now.</summary>
     public Screen PlayScreen =>
         LobbyState == LobbyState.Off ?
-            _joining ? Screen.Join
+            _noLine ? Screen.NoLine
+            : _joining ? Screen.Join
             : Model.GameFolder == null ? Screen.GameMissing
             : Settings.FriendName == "" ? Screen.HomeFirst
             : IsHost ? Screen.Home : Screen.HomeFriend
@@ -231,8 +264,8 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
         : Friend == null ?
             // Without a host there is no lobby to be in: Join says whether it is looked for, not there, or the connection is gone.
             !IsHost ? Screen.Join
-            // FriendHasCode: this friend was here with this very code, so there is nothing to send.
-            : Settings.FriendHasCode ? Screen.Host : Screen.HostFirst
+            // This friend was here with this very invite, so there is nothing to send.
+            : Model.FriendHasInvite ? Screen.Host : Screen.HostFirst
         : Checks.Any(c => c.Blocks) ? Screen.Problem
         : !Ready ? IsHost ? Screen.Here : Screen.HereFriend
         : Friend.Ready ? Screen.Ready : Screen.HereWait;
@@ -281,15 +314,20 @@ internal sealed partial class Shell : INotifyPropertyChanged, IDisposable
 
     // ------------------------------------------------------------ what is watched all the time
 
-    /// <summary>For the footer and the checks: this PC once, then the connection while the launcher is open.</summary>
+    /// <summary>For the footer and the checks: this PC once, then the network and the connection while the launcher is open.</summary>
     // shortcut: the connection is asked again on a clock, let the lobby measure it from its own messages if the few packets ever matter
     public async Task WatchAsync()
     {
         await Model.RefreshAsync();
         while (!_ui.HasShutdownStarted)
         {
-            if (Model.GameRun == GameRun.Closed) await Model.PingAsync();  // the game has the line for itself
-            await Task.Delay(Model.PingMs == null ? 5000 : 30000);
+            if (IsHost && LobbyState == LobbyState.NoAnswer) await Model.OpenRelayAsync();  // it was stopped, also during the game
+            if (Model.GameRun == GameRun.Closed)  // else the game has the line for itself
+            {
+                await Model.LookForLineAsync();
+                if (!IsHost && LobbyState != LobbyState.Off) await Model.PingAsync();
+            }
+            await Task.Delay(5000);
         }
     }
 }
@@ -301,6 +339,14 @@ internal static class Questions
     {
         Title = L.T("The mod is off. Turn it on?"), Yes = L.T("Turn it on"), No = L.T("Leave it off"),
         Content = L.T("You can only play together with the mod. Without it the game starts for you alone."),
+    };
+
+    // Windows 10 and older 11 have the boxes, newer ones only the two buttons.
+    public static Dialog FirewallAsks() => new()
+    {
+        Title = L.T("Windows will ask you once"), Yes = L.T("All right"), No = L.T("Not now"),
+        Content = L.T("Your friend connects straight to this PC. So Windows asks whether Crimson Together may use the network.\n\n"
+            + "Press Allow (or Allow access). If there are boxes for private and public networks, tick both: a VPN mostly counts as public."),
     };
 
     public static Dialog GameIsRunning() => new()

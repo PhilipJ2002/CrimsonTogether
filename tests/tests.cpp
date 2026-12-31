@@ -36,6 +36,8 @@
 #include "common/copy_retry.h"
 #include "common/key_context.h"
 #include "common/clock.h"
+#include "common/fx_shot.h"
+#include "common/fx_state.h"
 #include "common/quick_chat.h"
 #include "common/coop_scaling.h"
 #include "common/revive.h"
@@ -1225,6 +1227,30 @@ void test_enemy_zone_predicate() {
         std::memcpy(load.data() + 0x1C, &guard, 4);
         CHECK(zone_check(load, plain).verdict == Verdict::No);
 
+        // Items in his hands go whole and leave the load as it is without them, whatever stands beside their keys.
+        const std::vector<uint8_t> bare = load;
+        const uint8_t none[10] = {0x03, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+        const auto list = std::search(load.begin(), load.end(), std::begin(none), std::end(none)) - load.begin();
+        CHECK(static_cast<size_t>(list) + 36 <= load.size());
+        if (static_cast<size_t>(list) + 36 > load.size()) return;
+        const auto holding = [&](std::vector<uint32_t> keys, size_t each) {
+            auto l = bare;
+            l[list + 6] = static_cast<uint8_t>(keys.size());
+            std::vector<uint8_t> entries(keys.size() * each, 0x11);
+            for (size_t i = 0; i < keys.size(); ++i) std::memcpy(entries.data() + i * each, &keys[i], 4);
+            l.insert(l.begin() + list + 10, entries.begin(), entries.end());
+            return l;
+        };
+        for (const auto& keys : {std::vector<uint32_t>{0xB0100BFA}, std::vector<uint32_t>{0xB0100BFA, 0xB0100BFB}}) {
+            auto l = holding(keys, 20);
+            CHECK(strip_docked(l) == static_cast<int>(keys.size()) && l == bare);
+        }
+        for (auto odd : {holding({0xB0100BFA}, 12), holding({0xB0100BFA, 5}, 20)}) {  // not whole: said, and left alone
+            const auto before = odd;
+            CHECK(strip_docked(odd) == -1 && odd == before);
+        }
+        CHECK(strip_docked(load) == 0 && load == bare);
+
         // He is in no party. A camp's group in its place is found whole, and he is taken out of it.
         const auto& solo = solo_party();
         const auto place = std::search(load.begin(), load.end(), solo.begin(), solo.end());
@@ -1247,8 +1273,14 @@ void test_enemy_zone_predicate() {
     }
     {
         CopyTrust trust;
-        CHECK(!CopyTrust{}.note(false));  // none ever got to its place
-        CHECK(trust.note(true) && trust.note(false) && trust.note(true) && trust.note(false) && !trust.note(false));
+        CHECK(trust.note(false) && trust.note(false) && !trust.note(false));  // none ever got to its place
+        trust = {};
+        CHECK(trust.note(true) && trust.note(true) && trust.note(true));
+        CHECK(trust.note(false) && trust.note(false) && trust.note(false) && !trust.note(false));
+    }
+    {   // One blow of a guard of Hernand or a Greymane does not make enemies of them all; the DLC's factions are new.
+        for (const uint32_t known : {0u, 1000000u, 1000131u, 1000128u}) CHECK(!may_learn_faction(known));
+        CHECK(may_learn_faction(1000200));
     }
     {
         // A signature with no Transform behind it: no T0 (no origin guessed).
@@ -1630,6 +1662,7 @@ void test_enemy_zone_machine() {
 #include "loot_request_tests.inc"
 #include "weather_tests.inc"
 #include "item_offer_tests.inc"
+#include "fx_tests.inc"
 #include "pair_tests.inc"
 #include "smooth_tests.inc"
 
@@ -1694,6 +1727,8 @@ int main() {
         CHECK(!cdmp::deadline_reached(0xFFFFFFF0u, 5));         // set just after the wrap, now before it
     }
     test_quick_chat();
+    test_fx_shots();
+    test_fx_states();
     test_coop_scaling();
     test_revive();
     test_rescue();

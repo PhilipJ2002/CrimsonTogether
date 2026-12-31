@@ -120,7 +120,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
 // 0.5.53: keep the other player's latest StartAction even while their copy does not exist yet (CoopLink drops
 // events until then); puppet_spawn loads the copy together with it.
 void puppet_note_pre_action(const proto::GameEvent& ev);
-// A riding action (needs the mount; a copy has none).
+// What an enemy's copy is kept from so far: riding actions and both idles, which every standing NPC plays too.
 bool puppet_is_ride_action(uint32_t action);
 
 // Session thread, on every state of the other player: where they are in the

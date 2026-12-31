@@ -24,6 +24,7 @@ namespace off = game::build_4090;
 SafetyHookInline g_hook;
 std::atomic<bool> g_active{false};
 std::atomic<uint32_t> g_kept{0};
+std::atomic<uint64_t> g_menu_ms{0};  // the last frame with a menu that slows the world
 bool g_keep_world = false;  // set before the hook is
 
 // ---------------------------------------------------------------- our own death scene
@@ -226,6 +227,7 @@ std::optional<uint64_t> dead_stage() {
 float __fastcall ui_time_scale(void* self) {
     const float v = g_hook.call<float>(self);
     on_frame(self);
+    if (v < 1.0f) g_menu_ms.store(GetTickCount64(), std::memory_order_relaxed);
     if (g_keep_world && g_active.load(std::memory_order_relaxed) && v < 1.0f) {
         if (g_kept.fetch_add(1, std::memory_order_relaxed) == 0) {
             log::info("Menu pause: a menu tried to slow the world (scale {:.2f}); kept at 1 for co-op", v);
@@ -269,6 +271,10 @@ void menu_pause_set_active(bool on) {
 }
 
 bool menu_pause_installed() { return static_cast<bool>(g_hook); }
+bool menu_open() {
+    const uint64_t at = g_menu_ms.load(std::memory_order_relaxed);
+    return at && GetTickCount64() - at < 250;
+}
 
 revive::Scene death_scene() {
     const Seen s = seen();

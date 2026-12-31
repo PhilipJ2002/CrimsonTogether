@@ -208,10 +208,9 @@ Config load_config(const std::wstring& ini_path) {
     c.coop_save_backup = read_uint(ini_path, L"coop", L"save_backup", 1) != 0;
     c.coop_share_story = read_uint(ini_path, L"coop", L"share_story", 0) != 0;
     c.coop_offset_m = read_metres(ini_path, L"coop", L"offset_m", c.coop_offset_m);
-    // Game 3850+: the rider's Moves no longer carry the horse's world transform; since
-    // 0.5.74 the horse copy's pose is worked out from the rider's seat (ride_math.h).
-    // Off by default, here, in the kit files and in the launcher, until tried in game: horse=1 turns it on.
-    c.coop_horse_wanted = read_uint(ini_path, L"coop", L"horse", 0) != 0;
+    // On by default, here, in the kit files and in the launcher: two rides on 31-12 (30 s and 165 s) without a
+    // fault or a crash.
+    c.coop_horse_wanted = read_uint(ini_path, L"coop", L"horse", 1) != 0;
     c.coop_horse = c.coop_horse_wanted;
     c.coop_equip = read_uint(ini_path, L"coop", L"equip", 1) != 0;
     c.coop_ride_follow = read_uint(ini_path, L"coop", L"ride_follow", 1) != 0;
@@ -232,7 +231,7 @@ Config load_config(const std::wstring& ini_path) {
     c.coop_time_sync = static_cast<int>(std::min(read_uint(ini_path, L"coop", L"time_sync", 0), 2u));
     c.dev_time_sync_key = read_uint(ini_path, L"dev", L"time_sync_key", 0) != 0;
     c.coop_enemy_auto = read_uint(ini_path, L"coop", L"enemy_auto", 1) != 0;
-    c.coop_finish_arrow = read_uint(ini_path, L"coop", L"finish_arrow", 1) != 0;
+    c.coop_finish_arrow = read_uint(ini_path, L"coop", L"finish_arrow", 0) != 0;
     c.coop_enemy_hp_scale = read_float(ini_path, L"coop", L"enemy_hp_scale", 1.5f, 1.0f, 4.0f);
     c.dev_rope_piece_lookup = read_uint(ini_path, L"dev", L"rope_piece_lookup", 0) != 0;
     c.coop_guest_loot = read_uint(ini_path, L"coop", L"guest_loot", 0) != 0;

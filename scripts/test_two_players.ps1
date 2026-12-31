@@ -13,7 +13,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $bin = Join-Path $root 'build\bin\RelWithDebInfo'
-foreach ($f in 'CrimsonTogether.asi', 'cdmp_host.exe', 'cdmp_relay.exe') {
+foreach ($f in 'CrimsonTogether.asi', 'cdmp_host.exe', 'CrimsonTogetherRelay.exe') {
     if (-not (Test-Path "$bin\$f")) { throw "Build first: $f not found in $bin" }
 }
 
@@ -111,9 +111,8 @@ try {
     cmd /c mklink "$tmp\CrimsonDesert.exe" "$bin\cdmp_host.exe" | Out-Null
     if ($LASTEXITCODE) { throw "No link to cdmp_host.exe: turn on Windows' Developer Mode or run this as an administrator" }
 
-    # shortcut: the relay has no time limit, so it stays if this script itself is killed; give
-    # cdmp_relay one if that ever happens.
-    [void](Start-Program "$bin\cdmp_relay.exe" "--loopback --quiet --port $port" "$tmp\relay")
+    # --idle: it ends by itself if this script is killed.
+    [void](Start-Program "$bin\CrimsonTogetherRelay.exe" "--loopback --quiet --idle 60 --port $port" "$tmp\relay")
 
     $players = @{}
     foreach ($name in 1..6 | ForEach-Object { "$_-host"; "$_-guest" }) {

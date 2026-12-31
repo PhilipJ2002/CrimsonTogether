@@ -25,7 +25,7 @@ internal static class BadPcTests
         File.WriteAllBytes(Path.Combine(bin, Game.Exe), ModelTests.FakePe(Game.SupportedPeTimestamp));
         before?.Invoke(bin);
         var ran = new List<ProcessStartInfo>();
-        var m = new Model(new Settings { Name = "Rowan", GameDir = bin, Relay = "no address" })
+        var m = new Model(new Settings { Name = "Rowan", GameDir = bin })
         {
             FindGame = () => null, GameRuns = () => false, Run = ran.Add, GameStartsWithin = TimeSpan.Zero, LaunchAgainAfter = TimeSpan.Zero,
         };
@@ -133,7 +133,7 @@ internal static class BadPcTests
     private static async Task OldSettingsAsync(Action<bool, string> check)
     {
         var (_, bin, ran) = await MakeAsync();
-        var old = new { Name = "Rowan", GameDir = Path.GetDirectoryName(bin), AutoUpdate = true, HostCode = "01ABCDEFGHJKMNPQ", JoinCode = (string?)null, Host = true, Relay = "no address",
+        var old = new { Name = "Rowan", GameDir = Path.GetDirectoryName(bin), AutoUpdate = true, HostCode = "01ABCDEFGHJKMNPQ", JoinCode = (string?)null, Host = true, Relay = "1.2.3.4:37020",
             Contact = "rowan#1", LiveLog = true, PublicRoom = true, PublicName = "come in", Language = "ko", Voice = false, VoiceKey = 0x56, EnemyHpScale = "2", ShareStory = true };
         File.WriteAllText(Settings.FilePath, System.Text.Json.JsonSerializer.Serialize(old));
         var m = new Model { FindGame = () => null, GameRuns = () => false, Run = ran.Add, GameStartsWithin = TimeSpan.Zero };
@@ -141,6 +141,7 @@ internal static class BadPcTests
         var said = await m.StartAsync();
         var ini = File.ReadAllText(Path.Combine(bin, "CrimsonTogether.ini"));
         check(said.Ok && ran.Count == 1 && m.LobbyCode == old.HostCode && m.GameFolder == bin, $"bad pc: the old launcher's settings still work: {said}");
+        check(Ini.Get(ini, "relay", "server") == $"127.0.0.1:{OwnRelay.Port}", "bad pc: its server is not used any more");
         check(new[] { ("report", "live_log"), ("update", "auto"), ("relay", "public") }.All(k => Ini.Get(ini, k.Item1, k.Item2) is null or "0"), "bad pc: its log sharing, updates and public game do nothing any more");
         check(Ini.Get(ini, "voice", "ptt_key") == "86" && Ini.Get(ini, "voice", "enabled") == "0" && Ini.Get(ini, "coop", "enemy_hp_scale") == "2" && Ini.Get(ini, "coop", "share_story") == "1" && L.Current == "en",
               "bad pc: its co-op settings count, in English");

@@ -12,7 +12,7 @@
         <l:Row x:Name="Known" l:Ui.Ground="ground-rest-1010x64-35" Canvas.Left="60" Canvas.Top="428" Width="1010" MinHeight="64" Padding="30,0,44,0">
             <l:Row.Note>
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="Your code, the same as last time" Style="{StaticResource Text}" VerticalAlignment="Center" />
+                    <TextBlock Text="Your invite, the same as last time" Style="{StaticResource Text}" VerticalAlignment="Center" />
                     <l:Spaced x:Name="KnownCode" Style="{StaticResource Code}" Margin="22,0,0,0" />
                 </StackPanel>
             </l:Row.Note>
@@ -25,7 +25,7 @@
         <l:Row x:Name="Fresh" l:Ui.Ground="ground-rest-1010x92-35" Canvas.Left="60" Canvas.Top="420" Width="1010" MinHeight="92" Padding="30,0,46,0">
             <l:Row.Note>
                 <StackPanel>
-                    <TextBlock Text="Your code" Style="{StaticResource Text}" />
+                    <TextBlock x:Name="FreshWords" Style="{StaticResource Text}" />
                     <l:Spaced x:Name="FreshCode" Style="{StaticResource Code}" FontSize="35" />
                 </StackPanel>
             </l:Row.Note>
@@ -46,7 +46,7 @@
             <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="30" /><ColumnDefinition /><ColumnDefinition Width="30" /><ColumnDefinition /></Grid.ColumnDefinitions>
             <DockPanel>
                 <l:Spaced Text="1" Style="{StaticResource StepNumber}" Margin="0,-1,14,0" />
-                <StackPanel><TextBlock Text="Your friend enters the code" Style="{StaticResource Text17}" FontWeight="Medium" Foreground="{StaticResource Ivory}" /><TextBlock Text="in the launcher on their PC." Style="{StaticResource Text}" Margin="0,-4,0,0" /></StackPanel>
+                <StackPanel><TextBlock Text="Your friend pastes the invite" Style="{StaticResource Text17}" FontWeight="Medium" Foreground="{StaticResource Ivory}" /><TextBlock Text="in the launcher on their PC." Style="{StaticResource Text}" Margin="0,-4,0,0" /></StackPanel>
             </DockPanel>
             <DockPanel Grid.Column="2">
                 <l:Spaced Text="2" Style="{StaticResource StepNumber}" Margin="0,-1,14,0" />

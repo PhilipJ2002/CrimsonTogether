@@ -35,6 +35,7 @@
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
 #include "mod/net/enemy_relay.h"
+#include "mod/net/fx_relay.h"
 #include "mod/render/hud.h"
 #include "mod/net/horse_diag.h"
 #include "common/keys.h"
@@ -231,6 +232,7 @@ Bytes g_horse_pending;           // its load packet, until then (under g_mutex)
 bool g_keep_horse = false;       // the next removal keeps the horse
 bool g_horse_kept = false;       // a horse copy is in the world without its rider
 uint64_t g_horse_not_before = 0; // and not before this (player packets first)
+float g_horse_pending_pos[3]{};  // the place in g_horse_pending
 std::atomic<bool> g_horse_enabled{false};
 std::atomic<bool> g_equip_enabled{true};
 // Serial of the equipment messages we inject. The client applies an
@@ -328,9 +330,15 @@ void enqueue_at(Bytes packet, uint64_t due_ms, bool movement) {
 void purge_movement() {
     AcquireSRWLockExclusive(&g_queue_lock);
     std::erase_if(g_queue, [](const Pending& p) {
-        if (!p.movement) return false;
         uint32_t key = 0;
         if (p.packet.size() >= 9) std::memcpy(&key, p.packet.data() + 5, 4);
+        if (!p.movement) {
+            // Their horse's load waits up to 3 s here with its first action: it came after its rider had gone,
+            // and the next one failed ("Actor creation failed", 31-12 01:14:12).
+            uint32_t loads = 0;  // the actor key of a user's load
+            if (p.packet.size() >= 5 + 0x12) std::memcpy(&loads, p.packet.data() + 5 + 0x0E, 4);
+            return key == kPuppetHorse || loads == kPuppetHorse;
+        }
         return (key & 0xFFFF0000u) != 0xB01F0000u;
     });
     ReleaseSRWLockExclusive(&g_queue_lock);
@@ -393,6 +401,14 @@ std::map<uint32_t, std::array<float, 3>> g_last_world;
 std::array<float, 3> g_remote_world{};
 uint64_t g_remote_world_ms = 0;
 constexpr uint64_t kRemoteWorldFreshMs = 1500;
+// Where their state says they are, while that is fresh.
+std::optional<ride_math::V3> remote_world_now() {
+    if (!g_remote_world_ms || GetTickCount64() - g_remote_world_ms >= kRemoteWorldFreshMs ||
+        move_parent::near_origin(g_remote_world.data())) {
+        return std::nullopt;
+    }
+    return ride_math::V3{g_remote_world[0], g_remote_world[1], g_remote_world[2]};
+}
 std::atomic<uint64_t> g_parents_flattened{0};
 std::atomic<uint64_t> g_origin_fixed{0};
 uint64_t g_parents_flattened_logged = 0, g_origin_fixed_logged = 0;  // puppet_tick only
@@ -430,13 +446,15 @@ void log_parented_move(const Bytes& req) {
     const uint64_t now = GetTickCount64();
     if (req.size() < move_parent::kEnd || !move_parent::has_parent(req, 0) || now - last < 30000) return;
     last = now;
-    float w[3], l[3], pw[3];
+    float w[3], l[3], pw[3], s[3];
     std::memcpy(w, req.data() + move_parent::kWorldPos, 12);
     std::memcpy(l, req.data() + move_parent::kLocalPos, 12);
     std::memcpy(pw, req.data() + move_parent::kPathWorld, 12);
+    std::memcpy(s, req.data() + move_parent::kShownPos, 12);
     log::info("Puppet: a parented Move (layout check): parent 0x{:08X} | +04 ({:.2f}, {:.2f}, {:.2f}) | Path.local "
-              "({:.2f}, {:.2f}, {:.2f}) | Path.world ({:.2f}, {:.2f}, {:.2f}) | they are at ({:.1f}, {:.1f}, {:.1f})",
-              u32_at(req, move_parent::kParent), w[0], w[1], w[2], l[0], l[1], l[2], pw[0], pw[1], pw[2],
+              "({:.2f}, {:.2f}, {:.2f}) | Path.world ({:.2f}, {:.2f}, {:.2f}) | shown at ({:.1f}, {:.1f}, {:.1f}) | they are "
+              "at ({:.1f}, {:.1f}, {:.1f})",
+              u32_at(req, move_parent::kParent), w[0], w[1], w[2], l[0], l[1], l[2], pw[0], pw[1], pw[2], s[0], s[1], s[2],
               g_remote_world[0], g_remote_world[1], g_remote_world[2]);
 }
 
@@ -527,7 +545,8 @@ void rebase_timestamp(Bytes& ack, size_t off) {
 std::optional<Bytes> move_ack(const Bytes& req) {
     if (req.size() != off::kMoveReqSize) return std::nullopt;
     if (!sane_pos(req, 0x04) || !sane_quat(req, 0x10) || !sane_pos(req, 0x4C) || !finite_at(req, 0x58, 4) ||
-        !finite_at(req, off::kMoveWorld, 7)) {
+        !finite_at(req, off::kMoveWorld, 7) || !finite_at(req, move_parent::kShownRot, 4) ||
+        !sane_pos(req, move_parent::kShownPos)) {
         return std::nullopt;
     }
     std::memcpy(g_ref_pos, req.data() + 0x04, sizeof g_ref_pos);
@@ -538,6 +557,7 @@ std::optional<Bytes> move_ack(const Bytes& req) {
     settle_parent(ack, 0);  // before the shift: g_last_world is unshifted
     shift_x(ack, 0x04);
     shift_x(ack, 0x4C);
+    shift_x(ack, move_parent::kShownPos);
     rebase_timestamp(ack, off::kMoveTs);  // advances 25 ms per packet in captura-2
     return ack;
 }
@@ -546,7 +566,10 @@ std::optional<Bytes> move_ack(const Bytes& req) {
 // moves to 0x8E, before the big block: every Req offset >= 0x8E is one byte
 // later in the Ack (kAck). Layout of this build: game/offsets.h.
 std::optional<Bytes> start_action_ack(const Bytes& req) {
-    if (req.size() != off::kActionSize || !finite_at(req, 0x8E, 7) || !finite_at(req, 0xD6, 3)) return std::nullopt;
+    if (req.size() != off::kActionSize || !finite_at(req, 0x8E, 7) || !finite_at(req, 0xD6, 3) ||
+        !finite_at(req, kActionMoveData + move_parent::kShownRot, 7)) {
+        return std::nullopt;
+    }
     Bytes ack = slice(req, 0, 0x8E);
     ack.push_back(req[off::kActionForce]);
     append(ack, slice(req, 0x8E, off::kActionForce));
@@ -565,6 +588,7 @@ std::optional<Bytes> start_action_ack(const Bytes& req) {
     // snapped the puppet onto the sender every ~0.5 s.
     shift_x_if_near_sender(ack, 0x8F);
     shift_x_if_near_sender(ack, 0xD7);
+    shift_x_if_near_sender(ack, kActionMoveData + kAck + move_parent::kShownPos);
     // StartAction feeds the same position buffer as MoveActor; its u64
     // timestamp needs the same rebase (movimiento-remoto-cliente.md).
     rebase_timestamp(ack, off::kActionTs + kAck);
@@ -900,12 +924,7 @@ bool is_sender_mount(uint32_t key, uint64_t now) {
     return false;
 }
 
-// Riding action ids (StartAction upper/lower): mounted states seen right before
-// the copy froze, and in our own horse's actions.
-constexpr uint32_t kRideActions[] = {0x26107D3Cu, 0x25DC7FB9u};
-bool is_ride_action(uint32_t id) {
-    return std::find(std::begin(kRideActions), std::end(kRideActions), id) != std::end(kRideActions);
-}
+using ride_math::is_ride_action;
 uint32_t g_ride_id_drops = 0;
 uint32_t g_origin_moves_dropped = 0;
 
@@ -927,8 +946,13 @@ uint64_t g_reload_at_ms = 0;
 // behind or at the map origin, at most every kFollowEveryMs, and once more where they dismount.
 constexpr float kFollowDist = 12.0f;
 constexpr uint64_t kFollowEveryMs = 4000;
+// 31-12: a likely cause of all that: some Moves of getting on and off carry a place 11 km away (ride_math.h),
+// and those are left out now. So the copy gets their Moves again, placed where they are, whatever they hang on;
+// the first time it is lost on them (watch_stuck) the rest of the session is ride follow.
 std::atomic<bool> g_ride_follow{true};
+std::atomic<bool> g_ride_moves_lost{false};
 std::atomic<bool> g_ride_following{false};
+uint32_t g_far_moves_dropped = 0;
 SRWLOCK g_follow_lock = SRWLOCK_INIT;
 float g_follow_pos[3]{};
 uint64_t g_follow_ms = 0;  // steady ms of their last riding position
@@ -971,11 +995,15 @@ bool sender_rides_unshown(uint64_t now) {
     return !(p == kPuppetHorse && g_horse_enabled && horse_copy_present());
 }
 
+ride_math::Pose pose_at(const Bytes& move, size_t at) {
+    float v[7];
+    std::memcpy(v, move.data() + at, sizeof v);
+    return {{v[0], v[1], v[2]}, {v[3], v[4], v[5], v[6]}};
+}
+
 // A riding (parented) Move of the other player becomes their last walking Move
-// placed where they are: position and facing from Path.local (the world
-// transform in a parented 3850 Move, layout check 12-04), else their state
-// position; key and timestamp from the riding Move. Unchanged (flattened later
-// by settle_parent) when there is no walking Move yet or no usable position.
+// placed where they are (ride_math::on_parent); key and timestamp from the
+// riding Move. Unchanged when there is no walking Move yet or their state is old.
 void rebuild_riding_move(Bytes& riding) {
     if (riding.size() != off::kMoveReqSize) return;
     const Bytes* base = &g_last_free_move;
@@ -995,34 +1023,18 @@ void rebuild_riding_move(Bytes& riding) {
                       "our own walking Move is the template for their riding Moves until one comes");
         }
     }
-    float pos[3];
-    std::memcpy(pos, riding.data() + 0x4C, 12);
-    if (!sane_pos(riding, 0x4C) || move_parent::near_origin(pos)) {
-        if (!g_remote_world_ms || GetTickCount64() - g_remote_world_ms >= kRemoteWorldFreshMs ||
-            move_parent::near_origin(g_remote_world.data())) {
-            return;
-        }
-        std::memcpy(pos, g_remote_world.data(), 12);
-    }
+    const auto state = remote_world_now();
+    if (!state) return;
+    const auto at = ride_math::on_parent(pose_at(riding, move_parent::kLocalPos),
+                                         pose_at(riding, move_parent::kWorldPos), *state);
+    const float pos[7] = {at.p.x, at.p.y, at.p.z, at.q.x, at.q.y, at.q.z, at.q.w};
     Bytes m = *base;
     std::memcpy(m.data(), riding.data(), 4);  // key
-    std::memcpy(m.data() + 0x04, pos, 12);
-    std::memcpy(m.data() + 0x4C, pos, 12);
-    for (size_t at : {size_t{0x58}, size_t{0x10}}) {
-        if (sane_quat(riding, at)) {
-            std::memcpy(m.data() + 0x10, riding.data() + at, 16);
-            std::memcpy(m.data() + 0x58, riding.data() + at, 16);
-            break;
-        }
-    }
-    const float one[3] = {1.0f, 1.0f, 1.0f};
-    std::memcpy(m.data() + 0x68, one, sizeof one);
-    std::memset(m.data() + off::kMoveParent, 0xFF, 8);
-    std::memset(m.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
+    move_parent::place(m, 0, pos, pos + 3);
     std::memcpy(m.data() + off::kMoveTs, riding.data() + off::kMoveTs, 8);
     if (g_ride_moves_rebuilt++ == 0) {
-        log::info("Puppet: the other player rides 0x{:08X} and there is no horse copy: their Moves go to the copy "
-                  "as their last walking Move at their real position ({:.1f}, {:.1f}, {:.1f})",
+        log::info("Puppet: the other player hangs on 0x{:08X}, which is not here (horse, animal, seat): their Moves "
+                  "go to the copy as walking ones at their real place ({:.1f}, {:.1f}, {:.1f})",
                   u32_at(riding, off::kMoveParent), pos[0], pos[1], pos[2]);
     }
     riding = std::move(m);
@@ -1031,6 +1043,8 @@ void rebuild_riding_move(Bytes& riding) {
 void fill_gap_before(const Bytes& next, uint64_t delay) {
     if (g_gap_ref_stale.exchange(false)) return;  // reloaded since that Move (5 Oct: 1-7 m jumps)
     if (g_last_move.empty()) return;
+    // On a horse: the positions compared below are places in the saddle, no path.
+    if (move_parent::has_parent(next, 0) || move_parent::has_parent(g_last_move, 0)) return;
     uint64_t ts_next = 0;
     std::memcpy(&ts_next, next.data() + off::kMoveTs, 8);
     if (ts_next <= g_last_move_ts) return;
@@ -1085,7 +1099,7 @@ void fill_gap_before(const Bytes& next, uint64_t delay) {
         float p[3];
         path_at(std::min(1.0f, static_cast<float>(ts - win_lo) / static_cast<float>(gap)), p);
         p[0] += g_offset_x;
-        for (size_t at : {size_t{0x8F}, size_t{0xD7}}) {
+        for (size_t at : {size_t{0x8F}, size_t{0xD7}, kActionMoveData + kAck + move_parent::kShownPos}) {
             float v[3];
             std::memcpy(v, pk.data() + 5 + at, sizeof v);
             const float ex = v[0] - (a[0] + g_offset_x), ey = v[1] - a[1], ez = v[2] - a[2];
@@ -1109,6 +1123,7 @@ void fill_gap_before(const Bytes& next, uint64_t delay) {
         Bytes req = g_last_move;
         std::memcpy(req.data() + 0x04, p, sizeof p);
         std::memcpy(req.data() + 0x4C, p, sizeof p);
+        std::memcpy(req.data() + move_parent::kShownPos, p, sizeof p);
         const uint64_t ts = g_last_move_ts + k * kGapStepMs;
         std::memcpy(req.data() + off::kMoveTs, &ts, 8);
         auto ack = move_ack(req);
@@ -1256,6 +1271,30 @@ void copy_motion_step(safetyhook::Context& ctx) {
     g_motion_skipped_key.store(key, std::memory_order_relaxed);
     g_motion_skipped.fetch_add(1, std::memory_order_relaxed);
     ctx.rip = reinterpret_cast<uintptr_t>(g_ret_stub);  // return at once (value unused)
+}
+
+// off::kLayerStart: rcx = X, dl = layer, [X+0x88] = the CC. It starts an action on that layer and reads the
+// playback of the one before it with no null check. A copy whose layer plays nothing keeps it so.
+SafetyHookMid g_layer_start_hook;
+std::atomic<uint32_t> g_layer_starts_skipped{0};
+
+bool copy_layer_plays_nothing(uintptr_t x, uint32_t layer_no) {
+    __try {
+        const auto control = *reinterpret_cast<const uintptr_t*>(x + 0x88);
+        const auto actor = *reinterpret_cast<const uintptr_t*>(control + 0x08);
+        const uint32_t key = *reinterpret_cast<const uint32_t*>(actor + off::kActor_Key);
+        if (!is_puppet_key(key) && !is_enemy_copy_key(key)) return false;
+        const auto layer = *reinterpret_cast<const uintptr_t*>(control + off::kControl_Layer0 + 8 * layer_no);
+        return *reinterpret_cast<const uintptr_t*>(layer + off::kLayer_Playback) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void layer_start(safetyhook::Context& ctx) {
+    if (!copy_layer_plays_nothing(ctx.rcx, ctx.rdx & 0xFF)) return;
+    g_layer_starts_skipped.fetch_add(1, std::memory_order_relaxed);
+    ctx.rip = reinterpret_cast<uintptr_t>(g_ret_stub);  // return at once (value unused by both callers)
 }
 
 // off::kLayerActionRead: rcx = X, actor = [[X+0x60]+8]; it reads the current action of
@@ -1701,6 +1740,18 @@ uint8_t point_climb_enter(void* method, uint8_t same_method) {
 
 }  // namespace
 
+// Every copy of a position in a load packet; how many there were.
+int replace_place(Bytes& load, const void* from, const float to[3]) {
+    int copies = 0;
+    for (size_t i = 0; i + 12 <= load.size(); ++i) {
+        if (std::memcmp(load.data() + i, from, 12) != 0) continue;
+        std::memcpy(load.data() + i, to, 12);
+        ++copies;
+        i += 11;
+    }
+    return copies;
+}
+
 // The horse's load packet carries its position three times (caballo-coop.md
 // §2.2); the last Transform is found from its end marker: scale (1,1,1)
 // followed by an all-FF parent. Every copy of that position is moved.
@@ -1729,7 +1780,7 @@ bool spawn_horse(const proto::SpawnInfo& info, uint64_t now) {
     // Note: loading it without an owner record (+0x12 = 0, caballo-coop.md §8)
     // crashed the game right after the load (live test 2, access violation at
     // exe+0x1F63FE6 on another thread). With the owner it is silently not
-    // created; the horse stays experimental and off by default.
+    // created.
     // Party list: ... | player | other member | horse | ... The other member
     // is an actor of the sender's world; give it a key of ours.
     for (size_t i = 0; i + 12 <= horse.size(); ++i) {
@@ -1757,19 +1808,13 @@ bool spawn_horse(const proto::SpawnInfo& info, uint64_t now) {
     uint8_t old_pos[12];
     std::memcpy(old_pos, horse.data() + marker - 28, sizeof old_pos);
     const float pos[3] = {info.horse_pos.x + g_offset_x, info.horse_pos.y, info.horse_pos.z};
-    int copies = 0;
-    for (size_t i = 0; i + 12 <= horse.size(); ++i) {
-        if (std::memcmp(horse.data() + i, old_pos, 12) == 0) {
-            std::memcpy(horse.data() + i, pos, 12);
-            ++copies;
-            i += 11;
-        }
-    }
+    const int copies = replace_place(horse, old_pos, pos);
     // At least 3 s after the player's packets (the copy's user must be logged
     // in first), and only together with the horse's first action (horse_event).
     {
         std::lock_guard lock(g_mutex);
         g_horse_pending = make_packet(off::kOpActorLoadDataAck, horse);
+        std::memcpy(g_horse_pending_pos, pos, sizeof pos);
         g_horse_not_before = now + 3000;
     }
     horse_diag_watch(info.horse_key);
@@ -2428,54 +2473,26 @@ std::optional<proto::Vec3> puppet_position_with_them() {
 }
 
 // ---------------------------------------------------------------- horse
-// While the sender rides, its own Moves carry the horse's world transform in
-// Path.world (off::kMoveWorld: position, then rotation; caballo-coop.md §1.2) at ~36 Hz,
-// whereas the horse itself reports only once a second. Derive a horse Move
-// from every rider Move, with the same timestamp, so both copies interpolate
-// in step and the rider stays in the saddle.
+// While the sender rides, its own Moves carry the horse's world place in Path.local
+// (ride_math.h) at ~36 Hz, whereas the horse itself reports only once a second. Derive
+// a horse Move from every rider Move, with the same timestamp, so both copies
+// interpolate in step and the rider stays in the saddle.
 uint64_t g_horse_ridden_until = 0;
+uint64_t g_horse_moves_derived = 0;
 
 void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
     if (!g_horse_spawned) return;
+    float hp[7];  // place, rotation
+    std::memcpy(hp, rider_req.data() + move_parent::kLocalPos, sizeof hp);
+    if (!std::isfinite(hp[0]) || move_parent::near_origin(hp)) return;
     Bytes h = rider_req;
     std::memcpy(h.data() + 0x00, &kPuppetHorse, 4);
-    // The horse's world pose: Path.world on older builds; since game 3840 that is all zero
-    // and the pose is worked out from the rider's world pose (+0x4C/+0x58) and seat offset
-    // (+0x04/+0x10) instead (ride_math.h, caballo-4014.md).
-    float pose[7];  // x y z, qx qy qz qw
-    std::memcpy(pose, rider_req.data() + off::kMoveWorld, sizeof pose);
-    static std::atomic<int> s_logged{0};
-    if (pose[0] == 0.0f && pose[1] == 0.0f && pose[2] == 0.0f) {
-        auto f = [&](size_t o) {
-            float v;
-            std::memcpy(&v, rider_req.data() + o, 4);
-            return v;
-        };
-        const ride_math::Pose world{{f(0x4C), f(0x50), f(0x54)}, {f(0x58), f(0x5C), f(0x60), f(0x64)}};
-        const ride_math::Pose seat{{f(0x04), f(0x08), f(0x0C)}, {f(0x10), f(0x14), f(0x18), f(0x1C)}};
-        const auto hp = ride_math::horse_from_rider(world, seat);
-        if (!hp) {
-            if (s_logged.fetch_add(1) < 3) log::info("Puppet: horse pose from the rider refused (seat or rotation odd)");
-            return;
-        }
-        if (s_logged.fetch_add(1) == 0) {
-            log::info("Puppet: horse pose from the rider's seat (game 4014 path), seat {:.2f},{:.2f},{:.2f}", seat.p.x,
-                      seat.p.y, seat.p.z);
-        }
-        const float out[7] = {hp->p.x, hp->p.y, hp->p.z, hp->q.x, hp->q.y, hp->q.z, hp->q.w};
-        std::memcpy(pose, out, sizeof pose);
+    move_parent::place(h, 0, hp, hp + 3);
+    if (g_horse_moves_derived++ % 2000 == 0) {
+        log::info("Puppet: their horse goes with them: at ({:.1f}, {:.1f}, {:.1f}), they are at ({:.1f}, {:.1f}, {:.1f}) "
+                  "({} horse Moves so far)", hp[0], hp[1], hp[2], g_remote_world[0], g_remote_world[1],
+                  g_remote_world[2], g_horse_moves_derived);
     }
-    std::memcpy(h.data() + 0x04, pose, 12);      // horse position
-    std::memcpy(h.data() + 0x10, pose + 3, 16);  // horse rotation
-    std::memcpy(h.data() + 0x4C, pose, 12);      // Path.local = world, no parent
-    std::memcpy(h.data() + 0x58, pose + 3, 16);
-    const float one[3] = {1.0f, 1.0f, 1.0f};
-    std::memcpy(h.data() + 0x68, one, sizeof one);
-    std::memset(h.data() + off::kMoveParent, 0xFF, 8);
-    std::memset(h.data() + off::kMoveWorld, 0, off::kMoveWorldLen);
-    float hp[3];
-    std::memcpy(hp, h.data() + 0x04, sizeof hp);
-    if (!std::isfinite(hp[0]) || (hp[0] == 0.0f && hp[2] == 0.0f)) return;
     float ref[3];
     std::memcpy(ref, g_ref_pos, sizeof ref);  // keep the rider's reference position
     auto ack = move_ack(h);
@@ -2579,6 +2596,12 @@ void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, u
             g_horse_pending = std::move(load);  // wait for a usable one
             return;
         }
+        // It stands where this action says: the load has its place of their last SpawnInfo, on 31-12 a ride
+        // behind.
+        constexpr size_t place = kActionMoveData + kAck + move_parent::kWorldPos;
+        float at[3];
+        std::memcpy(at, first->data() + place, sizeof at);
+        if (sane_pos(*first, place) && !move_parent::near_origin(at)) replace_place(load, g_horse_pending_pos, at);
         // Same due time: the queue is stable, so the action lands right
         // behind the load (retried by the client until the horse exists).
         enqueue_at(std::move(load), load_at, /*movement=*/false);
@@ -2667,7 +2690,7 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
     // A riding action with no horse copy is what froze copies before (puppet_event leaves those out):
     // not as the first one either. Their last walking action stands in (0.5.67); with none, the guards
     // cover the wait for one.
-    const bool following = g_ride_following.load(std::memory_order_relaxed);
+    const bool following = g_ride_following.load(std::memory_order_relaxed) || sender_rides_unshown(steady_ms());
     if (following || action_rides(act)) {
         static uint32_t told = 0;
         if (walk.size() == off::kActionSize && u32_at(walk, 0) == info.player_key) {
@@ -2675,7 +2698,7 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
                 log::info("Puppet: the other player rides (last action upper 0x{:08X} lower 0x{:08X}, parent "
                           "0x{:08X}{}): the copy loads with their last walking action instead (seen {} s ago)",
                           u32_at(act, 0x08), u32_at(act, off::kActionLowerNew), u32_at(act, off::kActionParent),
-                          following ? ", ride follow on" : "", (steady_ms() - walk_seen) / 1000);
+                          following ? ", on something not here" : "", (steady_ms() - walk_seen) / 1000);
             }
             act = std::move(walk);
             seen = walk_seen;
@@ -2720,7 +2743,9 @@ bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64
 }
 
 void puppet_note_pre_action(const proto::GameEvent& ev) { note_pre_action(ev); }
-bool puppet_is_ride_action(uint32_t action) { return is_ride_action(action); }
+bool puppet_is_ride_action(uint32_t action) {
+    return action == 0x26107D3Cu || action == 0x25DC7FB9u || is_ride_action(action);
+}
 
 void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms) {
     note_pre_action(ev);
@@ -2802,7 +2827,15 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 // (method, speed, the bytes after Path.local) is riding state. So the
                 // copy gets their last walking Move moved to where they are now.
                 rebuild_riding_move(payload);
-                if (g_ride_follow.load(std::memory_order_relaxed)) {
+                if (!(g_ride_follow.load(std::memory_order_relaxed) &&
+                      g_ride_moves_lost.load(std::memory_order_relaxed))) {
+                    if (u32_at(payload, off::kMoveParent) != 0xFFFFFFFFu) {  // no usable place in it
+                        g_move_parent = raw_parent;
+                        g_move_parent_ms = now;
+                        note_sender_mount(raw_parent, now);
+                        return;
+                    }
+                } else {
                     // Ride follow: no Move goes to the copy while they ride unshown.
                     float p[3];
                     bool have = false;
@@ -2856,6 +2889,21 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                         log::info("Puppet: their Move at the map origin ({:.2f}, {:.2f}, {:.2f}) left out (a relative "
                                   "position without its parent)",
                                   p0[0], p0[1], p0[2]);
+                    }
+                    return;
+                }
+            }
+            // Getting on and off (their parent is, or just was, something): a Move far from where their state
+            // says they are is left out. The copy followed those 11 km away (31-12, both PCs).
+            if (raw_parent != 0xFFFFFFFFu || g_move_parent != 0xFFFFFFFFu) {
+                const auto state = remote_world_now();
+                const bool hangs = u32_at(payload, off::kMoveParent) != 0xFFFFFFFFu;
+                const auto told = pose_at(payload, hangs ? move_parent::kLocalPos : move_parent::kWorldPos).p;
+                if (state && !ride_math::agrees(told, *state)) {
+                    if (g_far_moves_dropped++ < 20) {
+                        log::info("Puppet: their Move at ({:.0f}, {:.0f}) while they get on or off is {:.0f} m from "
+                                  "where they are: left out", told.x, told.z,
+                                  std::hypot(told.x - state->x, told.z - state->z));
                     }
                     return;
                 }
@@ -2961,7 +3009,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             ack_op = off::kOpMoveActorAck;
             ack = move_ack(payload);
             step_taken = g_steps.take(g_last_move_ts, raw_parent);
-            if (step_taken && raw_parent == kPuppetHorse) ride_horse(payload, now, move_hold);
+            if (step_taken && raw_parent == kPuppetHorse && !rebuilt_move) ride_horse(payload, now, move_hold);
             {
                 // Dismounted (parent back to none for a few Moves): unless our
                 // copy really rides our copy of the horse, reload it. Only the
@@ -2970,14 +3018,13 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
                 const uint32_t parent = raw_parent;
                 const uint32_t horse = g_sender_horse;
                 const bool riding = horse && (parent == kPuppetHorse || parent == horse);
-                if (riding) {
+                if (riding && rebuilt_move) {
+                    // No horse copy: the copy never mounted and has nothing to undo.
+                } else if (riding) {
                     g_sender_riding = true;
                     g_unmounted_moves = 0;
                 } else if (g_sender_riding && ++g_unmounted_moves >= 5) {
                     g_sender_riding = false;
-                    // No horse copy: its riding actions were left out, the copy
-                    // never mounted and has nothing to undo.
-                    if (!g_horse_enabled) break;
                     // Our horse copy may have been queued but not created by the
                     // game (live tests): look it up before trusting it.
                     bool keep = false;
@@ -3066,7 +3113,7 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
             // frozen start position: move it to where the sender ended up.
             if (payload.size() == off::kActionSize && g_recent_gap.valid) {
                 if (now - g_recent_gap.detected_ms <= 300) {
-                    for (size_t at : {size_t{0x8E}, size_t{0xD6}}) {
+                    for (size_t at : {size_t{0x8E}, size_t{0xD6}, kActionMoveData + move_parent::kShownPos}) {
                         float v[3];
                         std::memcpy(v, payload.data() + at, sizeof v);
                         const float ex = v[0] - g_recent_gap.start[0], ey = v[1] - g_recent_gap.start[1],
@@ -3453,6 +3500,10 @@ void watch_stuck() {
                   off_since % 100000, frozen_riding ? ", frozen while they ride" : "",
                   moves.empty() ? std::string("none") : moves);
     }
+    if (sender_rides_unshown(now) && !g_ride_moves_lost.exchange(true)) {
+        log::warn("Puppet: the copy was lost on Moves that hang on 0x{:08X}: ride follow for the rest of this session",
+                  g_move_parent);
+    }
     g_reload_request = true;
     last_reload = now;
     off_since = 0;
@@ -3648,6 +3699,14 @@ void puppet_tick() {
             last_log = now;
             g_layers_skipped_logged = skipped;
         }
+    }
+    if (const uint32_t starts = g_layer_starts_skipped.exchange(0, std::memory_order_relaxed)) {
+        static uint32_t total = 0;
+        if (total == 0 || total / 100 != (total + starts) / 100) {
+            log::info("Puppet: an action came to a copy's layer that plays nothing (exe+0x{:X} would have crashed); "
+                      "left out {} times", off::kLayerStart, total + starts);
+        }
+        total += starts;
     }
     if (const uint64_t motion = g_motion_skipped.load(std::memory_order_relaxed); motion != g_motion_skipped_logged) {
         static uint64_t last_log = 0;
@@ -4191,6 +4250,7 @@ bool puppet_take_injection(std::vector<uint8_t>& out) {
         const uint64_t due = it->due_ms;
         out = std::move(it->packet);
         g_queue.erase(it);
+        if (!fx_may_go_in(out)) continue;
         size_t ts_at = 0;
         InjectClock::Buffer buffer{};
         if (game_now && movement_ts(out, ts_at, buffer)) {
@@ -4278,6 +4338,16 @@ bool puppet_install_layer_guards() {
                     if (skip) g_motion_skip_hook = std::move(*skip);
                 } else {
                     log::warn("Puppet: movement step (exe+0x{:X}) not recognised", off::kCopyMotionStep);
+                }
+                uint8_t hs[sizeof off::kLayerStartHead];
+                if (game::safe_read(base + off::kLayerStart, hs, sizeof hs) &&
+                    std::memcmp(hs, off::kLayerStartHead, sizeof hs) == 0) {
+                    auto start = safetyhook::MidHook::create(reinterpret_cast<void*>(base + off::kLayerStart),
+                                                             layer_start);
+                    if (start) g_layer_start_hook = std::move(*start);
+                }
+                if (!g_layer_start_hook) {
+                    log::warn("Puppet: action start (exe+0x{:X}) not recognised: not guarded", off::kLayerStart);
                 }
                 // Optional: without it the guard still stands, as on 0.5.3 and before.
                 uint8_t h4[sizeof off::kLayerActionReadHead], s4[sizeof off::kLayerActionReadSiteHead];
@@ -4470,6 +4540,7 @@ bool puppet_install_layer_guards() {
             g_layer_guard_hook = {};
             g_layers_skip_hook = {};
             g_motion_skip_hook = {};
+            g_layer_start_hook = {};
             g_layer_read_hook = {};
             g_layer_fix1_hook = {};
             g_layer_fix2_hook = {};
@@ -4595,7 +4666,7 @@ void puppet_set_ride_follow(bool on) {
 
 void puppet_set_horse_enabled(bool on) {
     g_horse_enabled = on;
-    log::info("Puppet: horse {}", on ? "enabled (experimental)" : "disabled");
+    log::info("Puppet: horse {}", on ? "enabled" : "disabled");
 }
 
 void puppet_set_equip_enabled(bool on) {

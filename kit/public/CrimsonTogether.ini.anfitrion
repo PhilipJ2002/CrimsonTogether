@@ -1,4 +1,4 @@
-; Crimson Together 0.6.1 - cooperativo / co-op - ANFITRION / HOST
+; Crimson Together 0.6.2 - cooperativo / co-op - ANFITRION / HOST
 ; Cada comentario va en espanol y despues en ingles. / Each comment is in Spanish, then in English.
 [general]
 ; Tu nombre (lo ve el otro jugador)
@@ -71,9 +71,9 @@ offset_m=0
 ; El otro jugador se cambia el equipo como en su partida
 ; The other player's gear changes as in their game
 equip=1
-; Experimental: su caballo (al bajarse, su personaje se recarga en 1-2 s)
-; Experimental: their horse (when they get off, their character reloads in 1-2 s)
-horse=0
+; Su caballo (al bajarse, su personaje se recarga en 1-2 s)
+; Their horse (when they get off, their character reloads in 1-2 s)
+horse=1
 ; Dano "espejo" antiguo: apagado, ahora los enemigos se comparten (ver abajo)
 ; Old "mirror" damage: off, enemies are shared now (see below)
 damage=0

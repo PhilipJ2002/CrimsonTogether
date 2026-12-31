@@ -145,9 +145,9 @@ inline Bytes projectile_request(uint32_t victim, uint32_t own, const float at[3]
     return b;
 }
 // CreateProjectileAck: the index of that projectile (owner | index = its name). Its ProjectileInfo and owner stand
-// together near the start; where exactly moved between builds, so they are looked for.
+// together in its first part (+0x72 on 4090); where exactly moved between builds, so they are looked for.
 inline std::optional<uint32_t> created_projectile(std::span<const uint8_t> ack, uint32_t own) {
-    for (size_t at = 0; at < 0x40 && at + 12 <= ack.size(); ++at) {
+    for (size_t at = 0; at < 0x80 && at + 12 <= ack.size(); ++at) {
         if (get<uint32_t>(ack, at) == kProjectile && get<uint32_t>(ack, at + 4) == own) return get<uint32_t>(ack, at + 8);
     }
     return std::nullopt;

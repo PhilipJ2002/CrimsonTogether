@@ -28,6 +28,7 @@
 #include "mod/log.h"
 #include "mod/game/game_errors.h"
 #include "mod/net/enemy_relay.h"
+#include "mod/net/guest_hits.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/loot_twin.h"
 #include "mod/net/native_suppress.h"
@@ -397,6 +398,16 @@ void deliver_ours(void* net, void* session) {
 }
 
 void on_recv_packet(safetyhook::Context& ctx) {
+    // Before the capture: our observers, and the relay to the guest, see the turned message.
+    if (!t_injecting) {
+        uint16_t n = 0;
+        uint8_t b[5 + 219];
+        if (guarded_copy(&n, reinterpret_cast<const void*>(ctx.rsp + off::kHookArgSizeStackOffset), sizeof n) &&
+            n == sizeof b && guarded_copy(b, reinterpret_cast<const void*>(ctx.r9), sizeof b) &&
+            guest_hits_aim_s2c(b, sizeof b)) {
+            guarded_copy(reinterpret_cast<void*>(ctx.r9), b, sizeof b);
+        }
+    }
     capture(Dir::ServerToClient, 0, reinterpret_cast<const uint8_t*>(ctx.r9), ctx.rsp);
     if (t_injecting) return;
     uint16_t real = 0;

@@ -46,18 +46,10 @@ constexpr uint16_t kOpKillCheatReq = 2590;               // u32 key | u32 option
 constexpr uint16_t kOpDieByRunOutFatalReq = 2645;        // u32 key
 constexpr uint16_t kOpAttackByCollisionReq = 2244;  // u32 victim | u32 attacker | u32 0 | vec3 point | vec3 dir |
                                                     // u32 ProjectileInfo | u32 0 (44 B)
-// The collision of a captured native kill (105149, t = 495.8); with our player
-// as its owner it takes 7 HP and the death counts as a normal one (live test X2:
-// motive 8, skill XP, loot; pieza4-botin-reaccion.md, pendiente-recompensas-progreso.md).
-constexpr uint32_t kCollisionProjectile = 0xF2EE2678;
-// Its hit (AttackTargetAck 8710E690, no restriction) makes the enemy die
-// thrown away (18136804 -> 03A4E5C8 -> 4F69D6A0); after the player's usual
-// arrow, enemies die the common way (5B636249) in 26 of 32 kills, still a
-// normal kill (muerte-realista.md, 448 deaths). The arrow starts 1.5 m before
-// the enemy at chest height, so it flies into it. [coop] finish_arrow.
-constexpr uint32_t kArrowProjectile = 0xF653A168;
+// The finishing arrow (hit_batch.h) starts 1.5 m before the enemy at chest
+// height, so it flies into it.
 constexpr float kArrowLead = 1.5f, kArrowHeight = 1.2f;
-std::atomic<bool> g_finish_arrow{true};
+std::atomic<bool> g_finish_arrow{false};
 std::atomic<float> g_hp_scale{1.0f};
 // Duel (minigames.h): the game never lists the other player's copy as a target of our blows
 // (a friendly actor here), so our blows near them count (Co-op+'s idea): one per 350 ms, only
@@ -84,7 +76,7 @@ constexpr uint32_t kPuppetPlayer = 0xA010F001;
 static_assert(kAarSize == cdmp::game::build_4090::kAarSize && kAarSource == cdmp::game::build_4090::kAarSource,
               "a port moved the restriction's fields: read the others again too (common/hit_batch.h)");
 constexpr size_t kTargetEntry = cdmp::game::build_4090::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
-constexpr size_t kGuestHitSize = 17;  // u32 copy | u32 action hash | u32 frame | u8 accessor type | i32 base x1000
+constexpr size_t kGuestHitSize = 17;  // u32 copy | u32 action hash | u32 frame | u8 accessor type, kGuestStaggers | i32 base x1000
 constexpr uint8_t kFlagsClean = 0xF7;  // AttackTargetAck +8: a clean blow
 constexpr uint8_t kFlagsNoDamage = 0xE3;  // frames that never hurt (pieza4-capturas.md §2.1)
 constexpr double kDefaultBase = 13.0;  // median base of the table (pieza4-capturas.md §6.2)
@@ -244,6 +236,15 @@ struct Finishing {  // a lethal blow sent as 1 HP + a hit of our player, waiting
     bool fatal = false;  // the enemy was left "fatal" (0 HP): fall back to DieByRunOutFatalReq
 };
 std::map<uint32_t, Finishing> g_finishing;  // never a boss: its stage ends it
+// Where the other player's last blow on each enemy of ours came from. g_mutex
+struct GuestAim {
+    proto::Vec3 from, at;              // their real place and the enemy's, at that blow
+    std::optional<proto::Quat> rot;    // the enemy's
+    uint64_t ms = 0, finisher_ms = 0;  // the blow; our last finishing hit for it
+    bool copy_here = false;
+};
+std::map<uint32_t, GuestAim> g_aims;
+constexpr uint64_t kAimMs = 5000, kFinisherAnswerMs = 1000;
 std::map<uint32_t, enemy_load::Origin> g_origins;  // what placed each enemy of ours (its load)
 std::map<uint32_t, Boss> g_bosses;          // the bosses of ours that either of us hit
 uint32_t g_next_instance = 0;
@@ -479,7 +480,15 @@ bool vary_hp(uint32_t enemy, int32_t delta) {
 bool send_collision(uint32_t enemy, bool arrow) {
     const uint32_t own = capture_own_player_key();
     const auto at = game::actor_world_position(enemy);
-    auto from = game::actor_world_position(kPuppetPlayer);
+    std::optional<proto::Vec3> from;
+    {
+        std::lock_guard lock(g_mutex);
+        if (const auto a = g_aims.find(enemy); a != g_aims.end() && now_ms() - a->second.ms < kAimMs) {
+            from = a->second.from;  // where their player really stood, not our own
+            a->second.finisher_ms = now_ms();
+        }
+    }
+    if (!from) from = game::actor_world_position(kPuppetPlayer);
     if (!from) from = game::actor_world_position(own);
     if (!own || !at || !from) return false;
     uint8_t b[44] = {};
@@ -585,6 +594,59 @@ DelayedBlows g_delayed;  // network thread
 
 void apply_hit(const proto::GameEvent& ev);
 
+bool guest_hits_aim_s2c(uint8_t* packet, size_t size) {
+    constexpr uint16_t kSize = 219;  // a projectile's
+    if (size != 5 + kSize) return false;
+    uint16_t op = 0, len = 0;
+    std::memcpy(&op, packet, 2);
+    std::memcpy(&len, packet + 3, 2);
+    if (op != kOpAttackTargetAck || len != kSize) return false;
+    const uint32_t own = capture_own_player_key();
+    const uint32_t enemy = finisher_target(packet + 5, kSize, own);
+    if (!enemy) return false;
+    GuestAim a;
+    {   // the game's NetworkThread: only this copy under our lock, no game reads
+        std::lock_guard lock(g_mutex);
+        const auto it = g_aims.find(enemy);
+        if (it == g_aims.end() || !it->second.finisher_ms || now_ms() - it->second.finisher_ms >= kFinisherAnswerMs) {
+            return false;
+        }
+        a = it->second;
+    }
+    Bytes ata(packet + 5, packet + size);
+    const Bytes old = ata;
+    if (!aim(ata, a.from, a.at, a.rot)) return false;
+    if (a.copy_here) {  // theirs, not ours: also not learnt as an attack of ours
+        put(ata, 4, kPuppetPlayer);
+        for (const size_t at : {kAtaAccessor + 1, kAtaAccessor + 19}) {  // a projectile's owner and shooter
+            if (u32_at(ata.data() + at) == own) put(ata, at, kPuppetPlayer);
+        }
+    }
+    std::memcpy(packet + 5, ata.data(), kSize);
+    static uint32_t s_log = 0;  // this thread only
+    if (s_log < 20) {
+        ++s_log;
+        const auto side = [](const Bytes& b) {  // where the attacker stands, from the target
+            const auto from = vec3_at(b, kAtaOrigin), to = vec3_at(b, kAtaTargetPos);
+            return std::format("({:.2f}, {:.2f})", from.x - to.x, from.z - to.z);
+        };
+        const auto push = [](const Bytes& b) {
+            const auto v = vec3_at(b, kAtaPush);
+            return std::format("({:.2f}, {:.2f})", v.x, v.z);
+        };
+        float was = 0, is = 0;
+        std::memcpy(&was, old.data() + kAtaAngle, 4);
+        std::memcpy(&is, ata.data() + kAtaAngle, 4);
+        const auto hit = vec3_at(old, kAtaTargetPos);
+        log::info("Piece 4: finishing hit on 0x{:08X} turned to come from them: push x,z {} -> {}, angle {:.2f} -> "
+                  "{:.2f}, attacker x,z {} -> {}, its target position {:.1f} m from the enemy{}",
+                  enemy, push(old), push(ata), was, is, side(old), side(ata),
+                  std::hypot(hit.x - a.at.x, hit.y - a.at.y, hit.z - a.at.z),
+                  a.copy_here ? "" : " [their copy is not here: still in our name]");
+    }
+    return true;
+}
+
 bool guest_hits_finish(uint32_t enemy) {
     const uint64_t now = now_ms();
     const auto state = capture_enemy_state(enemy);
@@ -595,6 +657,7 @@ bool guest_hits_finish(uint32_t enemy) {
     {   // A blow of either of us just now: this HP may not count it yet, and both would add up to its last.
         std::lock_guard lock(g_mutex);
         if (is_boss(enemy) && !g_bosses[enemy].may_finish(now)) return false;
+        g_aims.erase(enemy);  // our own finisher keeps our own direction
         for (const auto& blow : g_pending) {
             if (now_ms() - blow.ms <= 250 && std::ranges::count(blow.targets, enemy)) return false;
         }
@@ -745,7 +808,9 @@ void guest_hits_observe_c2s(const uint8_t* packet, size_t size) {
         std::memcpy(ev.data(), &target, 4);
         std::memcpy(ev.data() + 4, &hash, 4);
         std::memcpy(ev.data() + 8, &frame, 4);
-        ev[12] = p[kFrameAccessor];
+        const auto k = g_attacks.find(act);
+        const bool staggers = k != g_attacks.end() && mostly_staggers(k->second.blows, k->second.staggers);
+        ev[12] = static_cast<uint8_t>(p[kFrameAccessor] | (staggers ? kGuestStaggers : 0));
         std::memcpy(ev.data() + 13, &base, 4);
         if (g_out.size() < 64) g_out.push_back({proto::EventKind::GuestHit, std::move(ev)});
         if (g_sent_log++ < 50) {
@@ -837,7 +902,8 @@ void apply_hit(const proto::GameEvent& ev) {
     if (!g_enabled || ev.kind != proto::EventKind::GuestHit || ev.payload.size() != kGuestHitSize) return;
     const uint8_t* e = ev.payload.data();
     const uint32_t copy = u32_at(e), hash = u32_at(e + 4), frame = u32_at(e + 8);
-    const uint8_t type = e[12];
+    const uint8_t type = e[12] & 0x7F;
+    const bool their_staggers = (e[12] & kGuestStaggers) != 0;  // their game knows, ours may not yet
     int32_t their_base = 0;
     std::memcpy(&their_base, e + 13, 4);
     // Arrows (type 1) come as ProjectileInfo key + a << 8 | b, like act_of().
@@ -856,6 +922,7 @@ void apply_hit(const proto::GameEvent& ev) {
     const char* refused = nullptr;
     const uint64_t now = now_ms();
     float distance = -1.0f;
+    std::optional<proto::Vec3> at, from;  // the enemy and their player: never our own
     if (puppet_local_paused()) {
         // Our game is paused (the respawn menu after we died): our client and
         // server stand still, a queued blow would only wait and be dropped.
@@ -865,8 +932,8 @@ void apply_hit(const proto::GameEvent& ev) {
     } else if (!enemy_guest_may_hit(enemy)) {
         refused = "it is not fighting either of us (nor a zone enemy we copied)";
     } else {
-        const auto at = game::actor_world_position(enemy);
-        auto from = puppet_remote_position();  // while they ride, their copy stays behind
+        at = game::actor_world_position(enemy);
+        from = puppet_remote_position();  // while they ride, their copy stays behind
         if (!from) from = game::actor_world_position(kPuppetPlayer);
         if (at && from) {
             const float dx = at->x - from->x, dy = at->y - from->y, dz = at->z - from->z;
@@ -896,6 +963,15 @@ void apply_hit(const proto::GameEvent& ev) {
     }
     g_last_hit[enemy] = now;
     g_last_act[enemy] = act;
+    std::optional<proto::Quat> rot;
+    if (!boss) {
+        rot = game::actor_world_rotation(enemy);
+        const bool spawned = puppet_spawned();
+        std::lock_guard lock(g_mutex);
+        if (g_aims.size() > 256) std::erase_if(g_aims, [&](const auto& a) { return now - a.second.ms >= kAimMs; });
+        GuestAim& a = g_aims[enemy];
+        a = {*from, *at, rot, now, a.finisher_ms, spawned};  // a finisher still unanswered keeps its time
+    }
     // Never a boss: when it turns away from our own player its encounter ends (pendiente-jefes.md §2.6).
     if (!boss) {
         enemy_note_guest_blow(enemy);  // fighting us now: the guest started it
@@ -918,9 +994,8 @@ void apply_hit(const proto::GameEvent& ev) {
         std::lock_guard lock(g_mutex);
         factor = factor_locked(variant);
         auto a = g_attacks.find(act);
-        // Stagger only for attacks that (nearly) always stagger (pieza4-capturas.md §2.3: P(AAR) is ~binary).
-        const bool known_stagger =
-            a != g_attacks.end() && a->second.blows >= 2 && a->second.staggers * 10 >= a->second.blows * 8;
+        // Stagger only for attacks that (nearly) always stagger.
+        const bool known_stagger = a != g_attacks.end() && mostly_staggers(a->second.blows, a->second.staggers);
         if (a != g_attacks.end()) {
             no_damage = a->second.no_damage >= 2 && a->second.clean == 0;
             ata = a->second.ata;
@@ -931,8 +1006,9 @@ void apply_hit(const proto::GameEvent& ev) {
         }
         // Its own batch not seen in this session (counted in an earlier one),
         // or not enough of our own blows with that attack to know (then the
-        // measured table decides): the latest staggering batch of any attack.
-        if (aar.empty() && (known_stagger || ((a == g_attacks.end() || a->second.blows < 5) && seed_staggers(act)))) {
+        // measured table or their game decides): the latest staggering batch of any attack.
+        if (aar.empty() && (known_stagger || ((a == g_attacks.end() || a->second.blows < 5) &&
+                                              (seed_staggers(act) || their_staggers)))) {
             if (auto l = g_attacks.find(g_last_stagger_act); l != g_attacks.end()) {
                 aar = l->second.aar;
                 buff = l->second.buff;
@@ -941,7 +1017,8 @@ void apply_hit(const proto::GameEvent& ev) {
         if (ata.empty()) {
             // An attack of theirs we never used: any of our templates (only the AI event matters).
             for (const auto& [k, v] : g_attacks) {
-                if (!v.ata.empty()) {
+                // Not the thrown finishing hit: that is no flinch.
+                if (!v.ata.empty() && k != act_key(kCollisionProjectile, 0)) {
                     ata = v.ata;
                     break;
                 }
@@ -984,9 +1061,12 @@ void apply_hit(const proto::GameEvent& ev) {
 
     bool ok = true;
     if (lethal) {
-        ok = finish_natively(enemy, state.hp, g_finish_arrow);
-        std::lock_guard lock(g_mutex);
-        g_finishing.try_emplace(enemy, Finishing{now_ms(), 1});  // finish_survivors, if it does not die of it
+        bool pending;  // one finishing hit per death: finish_survivors sends a second, if it does not die of it
+        {
+            std::lock_guard lock(g_mutex);
+            pending = !g_finishing.try_emplace(enemy, Finishing{now_ms(), 1}).second;
+        }
+        if (!pending) ok = finish_natively(enemy, state.hp, g_finish_arrow);
     } else if (damage > 0) {
         ok = vary_hp(enemy, -damage);
         if (!boss) {  // no "fatal" finish for a boss (on_fatal)
@@ -1004,7 +1084,9 @@ void apply_hit(const proto::GameEvent& ev) {
     // straight to the end of the reaction, while the restriction and the buff
     // alone, with the copy as their source, stagger it or knock it down (live
     // tests R1b-R1f, pieza4-tambaleo.md §8-9). The buff also tells the AI who
-    // hit it. Other blows get the AttackTargetAck (push and AI event).
+    // hit it. Other blows get the AttackTargetAck (push and AI event), placed and
+    // turned to this blow. A lethal blow gets neither: the finishing hit's own
+    // AttackTargetAck is its reaction (guest_hits_aim_s2c), one reaction for one death.
     // The stagger needs only the restriction and the buff; the plain reaction
     // needs the AttackTargetAck (none learnt until our own player hit an
     // enemy: 7 Oct night, 0 in the whole session, analisis-ia2/P2 §4.1).
@@ -1016,21 +1098,23 @@ void apply_hit(const proto::GameEvent& ev) {
     const char* reaction = "";
     if (boss) {
         reaction = damage || no_damage ? " [a boss: only its HP]" : " [a boss: its last HP is for our own player]";
-    } else if (copy_here && (can_stagger || ata.size() >= 0x30)) {
+    } else if (copy_here && !lethal && (can_stagger || ata.size() >= 0x30)) {
         std::vector<std::pair<uint16_t, Bytes>> batch;
         if (can_stagger) {
             const uint32_t instance = 0x8000F000u + (g_next_instance++ & 0xFFF);
-            retarget(aar, buff, enemy, kPuppetPlayer, instance, game::actor_world_position(kPuppetPlayer), server_ms);
+            retarget(aar, buff, enemy, kPuppetPlayer, instance, from, server_ms);
             batch.emplace_back(kOpApplyActionRestrictionAck, std::move(aar));
             batch.emplace_back(kOpApplyBuffAck, std::move(buff));
             staggered = true;
         } else {
+            place_hit(ata, *at);
+            aim(ata, *from, *at, rot);  // refused: sent as learnt
             std::memcpy(ata.data(), &enemy, 4);
             std::memcpy(ata.data() + 4, &kPuppetPlayer, 4);
             batch.emplace_back(kOpAttackTargetAck, std::move(ata));
         }
         puppet_inject_s2c_batch(batch);
-    } else if (copy_here) {
+    } else if (copy_here && !lethal) {
         reaction = " [no reaction learnt yet for that attack: hit an enemy yourself once]";
         ++g_no_reaction;
     }

@@ -10,9 +10,12 @@
 // enemy copies at (0,0,0) in combat, the other player's copy "stuck 19 km
 // from where its moves put it" after a fast travel on horseback).
 //
-// flatten() writes what a MoveData with no parent carries (our own enemy
-// moves, which place copies correctly): Path.local = the world transform,
-// scale 1, Path.world zero.
+// Since 1.0.0.4090 the game shows an actor at the MoveData's last pair and at
+// nothing else (MoveActorAck 0xD1EDC0 and StartActionAck 0xD12B00 fill the
+// position buffer, 0x1475E80, from it): left zero, it is the map origin.
+//
+// flatten() writes what a MoveData with no parent carries: Path.local = the
+// world transform, scale 1, Path.world none, and the same place as the one shown.
 
 #include <array>
 #include <cmath>
@@ -34,7 +37,10 @@ inline constexpr size_t kLocalRot = 0x58;
 inline constexpr size_t kLocalScale = 0x68;
 inline constexpr size_t kPathWorld = 0x8C;
 inline constexpr size_t kPathWorldLen = 0x44;
+inline constexpr size_t kShownRot = 0xB4;
+inline constexpr size_t kShownPos = 0xC4;
 inline constexpr size_t kEnd = kPathWorld + kPathWorldLen;
+static_assert(kPathWorld + 12 + 16 + 12 == kShownRot && kShownPos + 12 == kEnd);
 
 // No one plays this close to the map origin: there a position is a relative
 // one (or none at all).
@@ -77,18 +83,30 @@ inline bool flatten(std::vector<uint8_t>& v, size_t base, const float* last_good
     std::memcpy(m + kLocalRot, m + kWorldRot, 16);
     const float one[3] = {1.0f, 1.0f, 1.0f};
     std::memcpy(m + kLocalScale, one, sizeof one);
-    std::memset(m + kPathWorld, 0, kPathWorldLen);
+    const float none[10] = {0, 0, 0, 0, 0, 0, 1, 1, 1, 1};  // position, rotation, scale: the game's own default
+    std::memcpy(m + kPathWorld, none, sizeof none);
+    std::memcpy(m + kShownRot, m + kWorldRot, 16);
+    std::memcpy(m + kShownPos, m + kWorldPos, 12);
     return true;
+}
+
+// The MoveData at `base` says only this: here, this way round, hanging from nothing. False if `v` is too short.
+inline bool place(std::vector<uint8_t>& v, size_t base, const float pos[3], const float rot[4]) {
+    if (base + kEnd > v.size()) return false;
+    std::memcpy(v.data() + base + kWorldPos, pos, 12);
+    std::memcpy(v.data() + base + kWorldRot, rot, 16);
+    return flatten(v, base, nullptr);
 }
 
 // With no parent: a position at the map origin is not one (a relative read
 // on the sender's side); the last real one stands in. True if it did.
 inline bool fix_origin(std::vector<uint8_t>& v, size_t base, const float* last_good) {
-    if (!last_good || near_origin(last_good) || base + kLocalPos + 12 > v.size()) return false;
+    if (!last_good || near_origin(last_good) || base + kEnd > v.size()) return false;
     const auto p = world_pos(v, base);
     if (p && !near_origin(p->data())) return false;
     std::memcpy(v.data() + base + kWorldPos, last_good, 12);
     std::memcpy(v.data() + base + kLocalPos, last_good, 12);
+    std::memcpy(v.data() + base + kShownPos, last_good, 12);
     return true;
 }
 

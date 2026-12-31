@@ -8,6 +8,7 @@ internal sealed partial class Join : UserControl
 {
     private readonly Shell _shell;
     private bool _open, _writing, _noCode;
+    private (string? Code, string? Address) _pasted;  // the field shows only the code
     private News _says = null!;
 
     public Join(Shell shell)
@@ -18,6 +19,9 @@ internal sealed partial class Join : UserControl
         shell.PropertyChanged += (_, _) => Update();
         Update();
     }
+
+    /// <summary>What Model.Join gets: the code in the field, with the address it came with.</summary>
+    private string Typed => RoomCode.Find(Code.Text) is { } code && code == _pasted.Code ? $"{Code.Text} {_pasted.Address}" : Code.Text;
 
     private bool IsLooking => _shell.LobbyState != LobbyState.Off;
 
@@ -33,16 +37,16 @@ internal sealed partial class Join : UserControl
         {
             (_open, _noCode) = (true, false);
             // What the friend sent is most likely what was copied last; else the code of last time.
-            if (!IsLooking && RoomCode.Find(ClipText.Read()) is { } copied && copied != s.Settings.HostCode) Write(copied);
+            if (!IsLooking && ClipText.Read() is var text && RoomCode.Find(text) is { } copied && copied != s.Settings.HostCode) Take(text, copied);
             else if (Code.Text == "") Write(s.Settings.JoinCode ?? "");
         }
         // "Join Mika again" on the start screen never asked for a code.
         if (IsLooking && RoomCode.Find(Code.Text) != s.Settings.JoinCode) Write(s.Settings.JoinCode!);
 
-        var (good, hint) = s.Model.CodeHint(Code.Text);
+        var (good, hint) = s.Model.CodeHint(Typed);
         bool hadFocus = IsKeyboardFocusWithin, empty = Code.Text == "" && !IsLooking;
         _says = IsLooking ? s.Looking
-            : _noCode ? new(NoteKind.Bad, L.T("There is no code in what you copied."), L.T("Paste"), Paste)
+            : _noCode ? new(NoteKind.Bad, L.T("There is no invite in what you copied."), L.T("Paste"), Paste)
             : new(good switch { true => NoteKind.Good, false => NoteKind.Bad, _ => NoteKind.None }, hint, L.T("Paste"), Paste);
         (Says.Kind, Says.Text, Right.Content) = (_says.Kind, _says.Text, _says.Button);
         Says.SetResourceReference(ForegroundProperty, _says.Kind switch { NoteKind.Bad => "Warm", NoteKind.None => empty ? "Soft" : "Ivory", _ => "PaleGold" });
@@ -55,10 +59,10 @@ internal sealed partial class Join : UserControl
 
         // Who waits for a host with an old launcher waits forever: the way out is here.
         bool nobody = IsLooking && s.LobbyState == LobbyState.Waiting && s.Nobody;
-        Below.Text = nobody ? L.T("You are in as soon as the lobby opens.") : L.T("Next time you and this friend play, you need no code.");
+        Below.Text = nobody ? L.T("You are in as soon as the lobby opens.") : L.T("Next time you and this friend play, you need no invite.");
         Canvas.SetTop(Below, nobody ? 504 : 516);  // alone it stands in the middle of the ink
         OldLauncher.Visibility = nobody ? Visibility.Visible : Visibility.Collapsed;
-        OldWords.Text = L.F("{0} has an old launcher?", s.FriendStart);
+        OldWords.Text = L.F("{0} is in the game already?", s.FriendStart);
         if (hadFocus && !IsKeyboardFocusWithin) (IsLooking ? Right : (UIElement)Code).Focus();
     }
 
@@ -95,12 +99,18 @@ internal sealed partial class Join : UserControl
     {
         if (IsLooking) return;
         _noCode = RoomCode.Find(text) == null;
-        if (!_noCode) Write(RoomCode.Find(text)!);
+        if (!_noCode) Take(text, RoomCode.Find(text)!);
         Update();
     }
 
+    private void Take(string invite, string code)
+    {
+        _pasted = (code, Line.Find(invite));
+        Write(code);
+    }
+
     private void OnButton(object sender, RoutedEventArgs e) => _says.Press!();
-    private void OnJoin(object sender, RoutedEventArgs e) => _shell.JoinLobby(Code.Text);
+    private void OnJoin(object sender, RoutedEventArgs e) => _shell.JoinLobby(Typed);
     private void OnBack(object sender, RoutedEventArgs e) => _shell.Leave();
     private void OnAlone(object sender, RoutedEventArgs e) => _ = _shell.StartAloneAsync();
 }

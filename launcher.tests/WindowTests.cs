@@ -25,7 +25,7 @@ internal static partial class WindowTests
         SettingsScreens(check);
         LobbyScreenTests.Run(check);
         foreach (var shot in Shots.All) Keyboard_(shot, check);
-        await TogetherAsync(check);
+        await EveningAsync(check);
     }
 
     private static Scene Open(Action<Scene>? before = null, Action<Scene>? then = null) => Shots.Open(("", before ?? (_ => { }), then ?? (_ => { })));
@@ -37,7 +37,7 @@ internal static partial class WindowTests
         foreach (var (name, _, _) in Shots.All)
         {
             // The pictures' names are the screens' names, but for the second look some have.
-            var want = name.Replace("NoLobby", "") switch { "JoinEmpty" => "Join", "ProblemFriend" => "Problem", "ReadyFriend" => "Ready", "ModIsOff" or "GameIsRunning" => "Here", var same => same };
+            var want = name.Replace("NoLobby", "") switch { "JoinEmpty" => "Join", "ProblemFriend" => "Problem", "ReadyFriend" => "Ready", "ModIsOff" or "GameIsRunning" => "Here", "NoLineFriend" => "NoLine", "NoLinkFriend" => "NoLink", var same => same };
             if (!Enum.TryParse<Screen>(want, out var screen)) continue;  // a group's own picture
             var s = Shots.Open(Shots.All.First(x => x.Name == name));
             check(s.Shell.Screen == screen, $"screen: {name} is shown as {s.Shell.Screen}");
@@ -194,60 +194,5 @@ internal static partial class WindowTests
         check(At(560, 300) == client && At(2, 300) == client, "window: no edge to pull, its size is fixed");
         w.Close();
         s.Close();
-    }
-
-    // ------------------------------------------------------------ two launchers
-
-    private static async Task TogetherAsync(Action<bool, string> check)
-    {
-        using var relay = new LobbyTests.FakeRelay();
-        var code = RoomCode.New();
-        (Shell Shell, List<string> Ran) Launcher(string name, bool host)
-        {
-            var ran = new List<string>();
-            var settings = new Settings { Name = name, Relay = relay.Address, Language = "en", HostCode = host ? code : RoomCode.New() };
-            var bin = Shots.FakeGame(name);
-            var model = new Model(settings) { FindGame = () => bin, GameRuns = () => ran.Count > 0, Run = p => ran.Add(p.FileName), GameCheckEvery = TimeSpan.FromMilliseconds(20) };
-            return (new Shell(model, new DiscordStatus("", "")), ran);
-        }
-        async Task<bool> Until(Func<bool> so)
-        {
-            for (int i = 0; i < 1000 && !so(); i++) await Task.Delay(10);
-            return so();
-        }
-
-        var (rowan, rowanRan) = Launcher("Rowan", host: true);
-        var (mika, mikaRan) = Launcher("Mika", host: false);
-        await rowan.Model.RefreshAsync();
-        await mika.Model.RefreshAsync();
-        check(!mika.JoinLobby("no code in here") && mika.Screen == Screen.HomeFirst, "together: a text without a code");
-        check(mika.JoinLobby(RoomCode.Format(code)) && mika.Screen == Screen.Join, "together: looking for the lobby");
-        rowan.OpenLobby();
-        check(rowan.Screen == Screen.HostFirst, "together: the first lobby of these two");
-        check(await Until(() => rowan.Screen == Screen.Here && mika.Screen == Screen.HereFriend), $"together: met ({rowan.Screen}, {mika.Screen})");
-        check(rowan.FriendName == "Mika" && mika.FriendName == "Rowan" && rowan.Settings.FriendHasCode, "together: they know each other");
-        await rowan.ReadyAsync();
-        check(rowan.Screen == Screen.HereWait && !rowan.StartTogether(), "together: one alone cannot start");
-        await mika.ReadyAsync();
-        check(await Until(() => rowan.Screen == Screen.Ready && mika.Screen == Screen.Ready), "together: both ready");
-        check(rowan.StartTogether() && await Until(() => rowan.Screen == Screen.Countdown && mika.Screen == Screen.Countdown), "together: both count");
-        mika.StopCountdown();
-        check(await Until(() => rowan.Seconds == null && mika.Seconds == null) && rowanRan.Count + mikaRan.Count == 0, "together: either can stop it");
-        check(rowan.Happened?.Text == "Mika stopped the countdown." && mika.Happened == null, "together: only the other one is told who stopped it");
-        check(rowan.Screen == Screen.Ready && mika.Screen == Screen.Ready, $"together: a stop leads back to both ready ({rowan.Screen}, {mika.Screen})");
-        bool again = false;  // it may take a moment until the host knows that both are ready once more
-        check(await Until(() => again || (again = rowan.StartTogether())), "together: and start it again");
-        check(await Until(() => rowan.Screen == Screen.Playing && mika.Screen == Screen.Playing), $"together: both play ({rowan.Screen}, {mika.Screen})");
-        await Until(() => rowanRan.Count > 0 && mikaRan.Count > 0);  // on a busy PC the mod takes longer to be put in
-        await Task.Delay(300);
-        check(rowanRan.Count == 1 && mikaRan.Count == 1, $"together: each game starts once ({rowanRan.Count}, {mikaRan.Count})");
-        check(rowan.Happened == null && mika.Happened == null, "together: a start is no news");
-        rowan.Leave();
-        check(await Until(() => mika.Friend == null), "together: the other one sees who left");
-        rowanRan.Clear();
-        mikaRan.Clear();  // the games are closed
-        await Until(() => rowan.Model.GameRun == GameRun.Closed && mika.Model.GameRun == GameRun.Closed);
-        rowan.Dispose();
-        mika.Dispose();
     }
 }

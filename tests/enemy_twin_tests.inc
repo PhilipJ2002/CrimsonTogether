@@ -128,7 +128,90 @@ void test_enemy_twin() {
         b.gone(c1, true);
         CHECK(!b.hides(k1, 0) && b.identity_of(c1) == 0);
         b.gone(c1, true), b.died(c1, 5);  // of a copy it does not know
+        {
+            et::TwinBook told_only;  // killed while it waited for its turn: its load says where the grave is
+            told_only.told(c1, at(0).identity), told_only.died(c1, 10, at(0));
+            CHECK(told_only.camp_here(at(30), 20) && !told_only.camp_here(at(100), 20));
+        }
         CHECK(!b.any());
+    }
+    {   // A copy that never loaded (suppress_ours_back): it says which of ours comes back, and may still hide it later.
+        et::TwinBook b;
+        b.told(c1, at(0).identity), b.told(c2, at(1.5f).identity);
+        b.loaded(c2, at(1.5f)), b.match({{k1, at(0)}, {k2, at(1.5f)}});
+        b.loaded(c1, at(0)), b.match({{k1, at(0)}, {k2, at(1.5f)}});
+        CHECK(b.ours_of(c1) == k1);
+        b.gone(c1, false);
+        CHECK(!b.hides(k1, 0) && b.hides(k2, 0));
+        b.loaded(c1, at(0)), b.match({{k1, at(0)}});
+        CHECK(b.hides(k1, 0));
+    }
+    {   // The zone hides a camp only once a copy of it is here.
+        et::TwinBook b;
+        b.told(c1, at(0).identity);
+        CHECK(!b.camp_here(at(0), 0));
+        b.loaded(c1, at(0));
+        CHECK(b.camp_here(at(59), 0) && !b.camp_here(at(61), 0));
+    }
+    {   // A failed copy: ours that loads later stays, also once we removed the copy ourselves; not once the host did.
+        et::TwinBook b;
+        b.told(c1, at(0).identity);
+        CHECK(!b.any_failed());
+        b.failed(c1, at(0)), b.gone(c1, false);
+        CHECK(b.any_failed() && b.stay({{k1, at(0)}}) == std::vector<uint32_t>{k1});
+        b.gone(c1, true);
+        CHECK(!b.any_failed() && b.stay({{k1, at(0)}}).empty());
+    }
+    {   // One failed copy names one enemy of ours, the nearest, and no standing copy takes that one.
+        et::TwinBook b;
+        LoadSpec nearer = camp, farther = camp;
+        nearer.pos.x = camp.pos.x + 5, farther.pos.x = camp.pos.x + 15;
+        b.told(c1, id(camp)), b.failed(c1, spawn(camp));
+        const std::vector<std::pair<uint32_t, et::Spawn>> ours = {{k1, spawn(farther)}, {k2, spawn(nearer)}};
+        CHECK(b.stay(ours) == std::vector<uint32_t>{k2});
+        CHECK(b.stay(ours) == std::vector<uint32_t>{k2} && b.back_of(c1) == k2);
+        b.told(c2, id(camp)), b.loaded(c2, spawn(camp)), b.match({{k2, spawn(nearer)}});
+        CHECK(b.ours_of(c2) == 0 && !b.hides(k2, 0));
+        b.loaded(c1, spawn(camp)), b.match({{k2, spawn(nearer)}});  // it loaded after all
+        CHECK(b.back_of(c1) == 0 && b.hides(k2, 0));
+    }
+    {   // Ours that stays dies or is removed: the same enemy under a new key stays instead.
+        et::TwinBook b;
+        b.told(c1, at(0).identity), b.failed(c1, at(0), k1);
+        CHECK(b.stay({}) == std::vector<uint32_t>{k1});
+        b.ours_gone(k1);
+        CHECK(b.stay({{k2, at(0)}}) == std::vector<uint32_t>{k2});
+    }
+    {   // Ours that stays is killed, then its corpse removed: no other of ours appears in its place.
+        et::TwinBook b;
+        b.told(c1, at(0).identity), b.failed(c1, at(0), k1);
+        b.ours_died(k1), b.ours_gone(k1), b.ours_gone(k1);
+        CHECK(b.stay({{k2, at(0)}}) == std::vector<uint32_t>{k1});
+        b.loaded(c1, at(0)), b.failed(c1, at(0), k1), b.ours_gone(k1);  // asked again for the same copy
+        CHECK(b.stay({{k2, at(0)}}) == std::vector<uint32_t>{k1});
+    }
+    {   // The host never said what the failed copy is: none of ours is it.
+        et::TwinBook b;
+        b.loaded(c1, at(0)), b.failed(c1, at(0));
+        CHECK(b.stay({{k1, at(0)}}).empty());
+    }
+    {   // Where a copy died the camp stays here for 10 minutes.
+        et::TwinBook b;
+        b.told(c1, at(0).identity), b.loaded(c1, at(0)), b.died(c1, 1000), b.expire(6000);
+        const uint64_t minute = 60000;
+        CHECK(b.camp_here(at(0), 1000 + 9 * minute) && !b.camp_here(at(0), 1000 + 11 * minute));
+        CHECK(!b.camp_here(at(61), 2000));
+        b.told(c2, at(500).identity), b.failed(c2, at(500));  // failed and never died: no grave
+        CHECK(!b.camp_here(at(500), 2000));
+        b.died(c2, 2000);  // it died unseen
+        CHECK(b.camp_here(at(500), 3000));
+        b.clear();
+        CHECK(!b.camp_here(at(0), 2000));
+        for (uint32_t i = 0; i < 65; ++i) {
+            const uint32_t c = 0xB01F0100 + i;
+            b.told(c, at(0).identity), b.loaded(c, at(100.0f * i)), b.died(c, 1000), b.expire(6000);
+        }
+        CHECK(!b.camp_here(at(0), 7000) && b.camp_here(at(100), 7000) && b.camp_here(at(6400), 7000));
     }
     {   // The copy dies: ours stays hidden 5 s, also once the corpse is removed; then it comes back.
         et::TwinBook b;

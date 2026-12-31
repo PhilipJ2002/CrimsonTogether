@@ -10,7 +10,7 @@ internal static partial class Shots
     private const string OthersCode = "4K7QM2XP9TBD3RNW", MyCode = "7H2KD9QWXA4TM5VE", LongMe = "Maximilian Ravenscroft", LongFriend = "Alexandria Winterbourne";
 
     /// <summary>On Mika's PC: Rowan hosts.</summary>
-    private static void AsGuest(Scene s) => (s.Settings.Name, s.Settings.FriendName, s.Settings.Host, s.Settings.JoinCode, s.Settings.HostCode) = ("Mika", "Rowan", false, OthersCode, MyCode);
+    private static void AsGuest(Scene s) => (s.Settings.Name, s.Settings.FriendName, s.Settings.Host, s.Settings.JoinCode, s.Settings.JoinAddress, s.Settings.HostCode) = ("Mika", "Rowan", false, OthersCode, Scene.Address, MyCode);
     private static void NobodyYet(Scene s) => (s.Settings.FriendName, s.Settings.FriendHasCode) = ("", false);
     private static void LongNames(Scene s) => (s.Settings.Name, s.Settings.FriendName) = (LongMe, LongFriend);
     private static void Sharing(Scene s) => s.Settings.ShareStory = true;
@@ -44,7 +44,7 @@ internal static partial class Shots
     private static readonly (string Name, Action<Scene> Before, Action<Scene> Then)[] Lobby =
     [
         ("JoinEmpty", s => s.Settings.Host = false, s => s.Shell.Show(Screen.Join)),
-        ("Join", s => (s.Settings.Host, s.Settings.JoinCode, s.Settings.HostCode, s.Settings.FriendName) = (false, OthersCode, MyCode, ""), s => s.Shell.Show(Screen.Join)),
+        ("Join", s => (s.Settings.Host, s.Settings.JoinCode, s.Settings.JoinAddress, s.Settings.HostCode, s.Settings.FriendName) = (false, OthersCode, Scene.Address, MyCode, ""), s => s.Shell.Show(Screen.Join)),
         ("HostFirst", NobodyYet, s => s.Lobby()),
         ("Host", _ => { }, s => s.Lobby()),
         ("Here", _ => { }, s => s.Lobby(s.Mika with { Ready = true })),
@@ -69,6 +69,7 @@ internal static partial class Shots
 
         // the field for the code
         ("JoinTyping", s => s.Settings.Host = false, s => { s.Shell.Show(Screen.Join); Page<Join>(s).Code.Text = "4k7q m2xp-9tbd"; }),
+        ("JoinNoAddress", s => (s.Settings.Host, s.Settings.HostCode) = (false, MyCode), s => { s.Shell.Show(Screen.Join); Page<Join>(s).Code.Text = OthersCode; }),
         ("JoinOwnCode", _ => { }, s => { s.Shell.Show(Screen.Join); Page<Join>(s).Code.Text = s.Settings.HostCode!; }),
         ("JoinNoCode", s => s.Settings.Host = false, s => { s.Shell.Show(Screen.Join); Press(s, "Paste"); }),
         ("JoinLooking", AsGuest, s => Look(s, LobbyState.Waiting)),
@@ -94,6 +95,30 @@ internal static partial class Shots
         ("HostFirstCopied", NobodyYet, s => { s.Lobby(); Press(s, "Copy invite"); }),
         ("HostLeft", _ => { }, s => { s.Lobby(s.Mika); s.Lobby(); }),
         ("HostLineGone", _ => { }, s => { s.Lobby(); s.Shell.Hear(LobbyState.NoAnswer, null, null); }),
+        ("HostBlocked", _ => { }, s =>
+        {
+            s.Lobby();
+            var rules = OwnRelay.FirewallRules;
+            OwnRelay.FirewallRules = () => [$"v2.32|Action=Block|Active=TRUE|Dir=In|Protocol=17|Profile=Public|App={OwnRelay.FilePath}|Name=Crimson Together|"];
+            Scene.Wait(s.Shell.Model.LookForLineAsync());
+            OwnRelay.FirewallRules = rules;
+        }),
+        ("HostNobody", NobodyYet, s =>
+        {
+            var wait = Shell.WaitFor;
+            Shell.WaitFor = TimeSpan.Zero;
+            s.Shell.NoticeEntered();
+            s.Lobby();
+            while (!s.Shell.Nobody) Scene.Wait(Task.Delay(10));
+            Shell.WaitFor = wait;
+        }),
+        ("HostLineOff", _ => { }, s =>
+        {
+            s.Lobby();
+            s.Lines = [];
+            Scene.Wait(s.Shell.Model.LookForLineAsync());
+        }),
+        ("HostHome", s => { NobodyYet(s); s.Lines = [Scene.HomeNet]; }, s => { s.Shell.Model.SameHome(); s.Lobby(); }),
         ("HostNoGame", s => s.GameThere = false, s => s.Lobby()),
         ("HostCodeInUse", NobodyYet, s => { s.Lobby(); s.Shell.Hear(LobbyState.CodeInUse, null, null); }),
 
@@ -102,6 +127,7 @@ internal static partial class Shots
         ("HereEnemiesFriend", s => { AsGuest(s); s.Settings.EnemyHpScale = "1"; }, s => s.Lobby(Rowan(s) with { EnemyHpScale = "1.5" })),
         ("HereVoice", s => s.Settings.Voice = false, s => s.Lobby(s.Mika with { Voice = true })),
         ("HereSlow", _ => { }, s => s.Lobby(s.Mika with { PingMs = 280 })),
+        ("HereSlowFriend", s => { AsGuest(s); s.PingMs = 280; }, s => s.Lobby(Rowan(s))),
         ("HereOnlyMyQuests", Sharing, s => s.Lobby(s.Mika with { ShareStory = false })),
         ("HereOnlyTheirQuests", AsGuest, s => s.Lobby(Rowan(s) with { ShareStory = true })),
         ("HereQuestsShared", Sharing, s => s.Lobby(s.Mika)),

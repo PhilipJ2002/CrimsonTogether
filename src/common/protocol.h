@@ -31,7 +31,8 @@ inline constexpr uint32_t kMagic = 0x504D4443;  // bytes "CDMP"
 // 10: Move/StartAction payloads in the 1.0.0.3840 layout (518/729 B; a v9
 // peer sends none it could not be told apart from). 11: PlayerHit says how far
 // from its attacker it caught the copy. 12: 0.6.1 finds camps and places copies differently: never mixed with 0.6.0.
-inline constexpr uint16_t kVersion = 12;
+// 13: 0.6.2 sends enemies whole and the guest keeps its own until they are there; both have to do their half.
+inline constexpr uint16_t kVersion = 13;
 // Hello and Welcome start the same in every version from 5 (name, then the
 // rest), so a peer with another version is recognised and reported instead
 // of being ignored in silence.
@@ -76,7 +77,7 @@ enum class EventKind : uint8_t {
                       // f32 how far from its attacker it caught the copy, m (0 = not melee or
                       // unknown) | optional reaction (hit_batch.h)
     GuestHit = 12,    // the sender hit the receiver's enemy through its copy (guest_hits.h):
-                      // u32 copy key | u32 action hash | u32 frame | u8 accessor type |
+                      // u32 copy key | u32 action hash | u32 frame | u8 accessor type, 0x80 = it staggers |
                       // i32 sender's base damage x1000 (0 = unknown); arrows (type 1):
                       // ProjectileInfo key | a << 8 | b
     TimeSync = 13,    // the sender's time of day (time_sync.h): u32 seq | u64 raw field time |

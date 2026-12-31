@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 # The version also stands in the first line of kit/*/CrimsonTogether.ini.* (tests/config_tests.cpp compares them).
-project(CrimsonDesertMultiplayer VERSION 0.6.1 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.6.2 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")
@@ -129,6 +129,7 @@ add_library(cdmp_mod SHARED
     src/mod/net/boss_share.cpp
     src/mod/net/item_gift.cpp
     src/mod/net/pair_share.cpp
+    src/mod/net/fx_relay.cpp
     src/mod/render/dx12_hook.cpp
     src/mod/render/hud.cpp
     src/mod/input/pad.cpp
@@ -139,6 +140,9 @@ target_include_directories(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated)
 set_target_properties(cdmp_mod PROPERTIES OUTPUT_NAME "CrimsonTogether" PREFIX "" SUFFIX ".asi")
 # Version resource (FileVersion = PROJECT_VERSION): the launcher shows it and compares it with the friend's.
 enable_language(RC)
+set(RC_FILE "CrimsonTogether.asi")
+set(RC_TYPE "VFT_DLL")
+set(RC_DESCRIPTION "Crimson Together (co-op mod)")
 configure_file(cmake/cdmp_version.rc.in ${CMAKE_BINARY_DIR}/generated/cdmp_version.rc @ONLY)
 target_sources(cdmp_mod PRIVATE ${CMAKE_BINARY_DIR}/generated/cdmp_version.rc)
 # Only the symbol file's name goes into CrimsonTogether.asi, not the path of the PC that
@@ -150,10 +154,16 @@ add_executable(cdmp_peer tools/peer_sim/main.cpp)
 cdmp_strict(cdmp_peer)
 target_link_libraries(cdmp_peer PRIVATE cdmp_common)
 
-# Relay for transport=relay (room codes); runs on a server, not in the game.
-add_executable(cdmp_relay tools/relay/main.cpp)
+# Relay for transport=relay (room codes); runs on the host's PC beside the game, the launcher carries and starts it.
+set(RC_FILE "CrimsonTogetherRelay.exe")
+set(RC_TYPE "VFT_APP")
+set(RC_DESCRIPTION "Crimson Together")
+configure_file(cmake/cdmp_version.rc.in ${CMAKE_BINARY_DIR}/generated/cdmp_relay.rc @ONLY)
+add_executable(cdmp_relay tools/relay/main.cpp ${CMAKE_BINARY_DIR}/generated/cdmp_relay.rc)
 cdmp_strict(cdmp_relay)
+set_target_properties(cdmp_relay PROPERTIES OUTPUT_NAME CrimsonTogetherRelay)
 target_link_libraries(cdmp_relay PRIVATE cdmp_common)
+target_link_options(cdmp_relay PRIVATE "/PDBALTPATH:CrimsonTogetherRelay.pdb")  # no build path in what the launcher carries
 
 add_executable(cdmp_host tools/host/main.cpp)
 cdmp_strict(cdmp_host)

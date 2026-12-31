@@ -1,4 +1,4 @@
-; Crimson Together 0.6.1 - cooperativo (version de prueba) - INVITADO
+; Crimson Together 0.6.2 - cooperativo (version de prueba) - INVITADO
 [general]
 ; Tu nombre (lo ve el otro jugador)
 player_name=Jugador
@@ -58,8 +58,8 @@ share_story=0
 offset_m=0
 ; El otro jugador se cambia el equipo como en su partida
 equip=1
-; Experimental: su caballo (monta y cabalga; al bajarse, su personaje se recarga en 1-2 s)
-horse=0
+; Su caballo (monta y cabalga; al bajarse, su personaje se recarga en 1-2 s)
+horse=1
 ; Dano "espejo" antiguo (golpes del otro a enemigos de su mundo -> enemigo parecido del tuyo).
 ; Apagado: ahora los enemigos se comparten (ver abajo)
 damage=0

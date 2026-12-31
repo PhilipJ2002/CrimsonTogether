@@ -22,15 +22,19 @@ version receive nothing, except what you send them yourself.
 
 **Through whom it travels**
 
-- **With a code (the launcher's way):** through a relay server (`66.51.99.113`, UDP port 37020). **This server does
-  not belong to the makers of this version**, but to those of the mod this one was made from (CREDITS). It
-  passes your traffic on, and it sees the IP address and port of both of you, when you are connected and how
-  much is sent. The lobby, the game and your voice are encrypted with a key made from the code, and the relay
-  does not get the code. By its source code (`tools/relay`) it keeps what it sees in memory, and its log gets
-  one line with the time and the IP address when somebody enters a room, unless it was started with `--quiet`.
-  How its owner runs it is not known here. Your friend does not see your IP address.
-- The launcher also sends the relay a few small test packets to measure your connection. They contain nothing
-  about you, but the relay sees your IP address.
+- **With an invite (the launcher's way): from PC to PC, through a network that only you share.** There is no game
+  server, neither ours nor anybody else's. Mostly this network is **Radmin VPN**; Tailscale,
+  Hamachi, ZeroTier or your home network work too.
+- The makers of that VPN carry the traffic, and it can pass through their servers when your two PCs do not reach
+  each other directly. They know your IP addresses, that your two PCs are in one network, when you are
+  connected and how much is sent. What they do with that is in their own privacy policy. They cannot read it:
+  the lobby, the game and your voice are encrypted with a key made from the code in the invite.
+- The two of you meet at a small program on the host's PC (`CrimsonTogetherRelay.exe`, UDP port 37020; its source code is in
+  `tools/relay`). The host's launcher starts it, and it ends with the lobby and the game. It writes no log. Other
+  people in the same network could see that it runs, but not what you send.
+- The invite contains the code and the address of the host's PC in that network (with Radmin VPN one that begins
+  with 26). So send it only to your friend. The host's PC sees the friend's address in that network too.
+- The friend's launcher also sends the host's PC a few small test packets to measure the way between you.
 - **With `transport=steam` (without the launcher):** through Steam's own relay servers. Your friend then sees
   your Steam name and Steam ID.
 
@@ -48,10 +52,14 @@ The mod and the launcher never send these files.
 
 - In the game's `bin64` folder: `CrimsonTogether.ini`, `CrimsonTogether.log` and the logs of the last five sessions, and small files the
   mod keeps for itself. With `record=1` under `[sniffer]` also recordings of the game's internal messages.
-- In `%APPDATA%\CrimsonTogether\launcher.json`: your name, your friend's name, the codes and your choices.
+- In `%APPDATA%\CrimsonTogether`: `launcher.json` with your name, your friend's name, the codes, the addresses from the invites
+  and your choices; on the host's PC also `CrimsonTogetherRelay.exe`.
 - In `%LOCALAPPDATA%\Pearl Abyss\CD\save_crimson_together_backups`: copies of your saves.
 - "Make a diagnose zip" puts a zip on your Desktop. Names, Steam IDs, IP addresses and codes in it are replaced.
   It goes nowhere unless you send it.
+
+The launcher looks at the names and addresses of this PC's network adapters, to find the VPN, and at the list of rules
+of the Windows firewall, to tell you when it blocks your friend. It changes neither of them.
 
 The mod does not touch your Steam account and reads no passwords or payment data. Not part of the mod: the game
 itself reports its own crashes to Pearl Abyss, and Steam and Discord have their own privacy policies.

@@ -12,7 +12,7 @@
     <!-- the name in the task manager; the file keeps its own -->
     <AssemblyTitle>Crimson Together</AssemblyTitle>
     <RootNamespace>Cdmp.Launcher</RootNamespace>
-    <Version>0.6.1</Version>
+    <Version>0.6.2</Version>
     <Company>Crimson Together</Company>
     <Product>Crimson Together</Product>
     <Description>Unofficial co-op mod launcher for Crimson Desert</Description>
@@ -28,6 +28,8 @@
   <ItemGroup>
     <!-- what the launcher installs into the game's bin64 folder -->
     <EmbeddedResource Include="..\dist\CrimsonTogether.asi" LogicalName="payload.CrimsonTogether.asi" />
+    <!-- what it runs beside the game on the host's PC (OwnRelay.cs) -->
+    <EmbeddedResource Include="..\dist\CrimsonTogetherRelay.exe" LogicalName="payload.CrimsonTogetherRelay.exe" />
     <EmbeddedResource Include="..\third_party\ultimate-asi-loader\v9.7.4\dinput8.dll" LogicalName="payload.winmm.dll" />
     <EmbeddedResource Include="..\kit\public\CrimsonTogether.ini.anfitrion" LogicalName="template.host.ini" />
     <EmbeddedResource Include="..\kit\public\CrimsonTogether.ini.invitado" LogicalName="template.guest.ini" />
