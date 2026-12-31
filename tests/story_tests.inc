@@ -537,6 +537,29 @@ void test_story_host() {
         for (uint32_t i = 1; i < 3000; ++i) g.stages.loaded(i, i);
         CHECK(g.stages.named.size() <= story::Stages::kMax && g.stages.named.contains(2999));
     }
+    {   // 4090: where a load names its stage is not known, so the names of the running ones are looked for in it.
+        constexpr uint32_t boss = 0xB0100002;
+        StoryGame g(kStoryA);
+        g.own(story_start(kStoryB, 77, 0x1234ABCD));
+        std::vector<uint8_t> load(64, 0);
+        g.stages.loaded(boss, 0, load);
+        size_t at = 0;
+        CHECK(!g.stages.ai_leads(boss, &at) && g.stages.unread.contains(boss));
+        const uint32_t name = 0x1234ABCD;
+        std::memcpy(load.data() + 21, &name, 4);
+        g.stages.loaded(boss, 0, load);
+        CHECK(g.stages.ai_leads(boss, &at) == name && at == 21 && g.stages.boss.contains(name));
+        CHECK(!g.stages.ai_leads(boss) && !g.stages.unread.contains(boss));  // new only once
+        // Two running stages named in one load: neither.
+        const uint32_t other = 0x55667788;
+        g.own(story_start(999, 78, other));
+        std::memcpy(load.data() + 40, &other, 4);
+        g.stages.boss.clear();
+        g.stages.loaded(boss, 0, load);
+        CHECK(!g.stages.ai_leads(boss) && g.stages.boss.empty());
+        g.stages.loaded(boss, 0);
+        CHECK(!g.stages.unread.contains(boss));
+    }
     {   // A quest that begins again (a save was loaded): what it went through before is over. Sharing that stops
         // and starts again sends all of it again.
         StoryGame g(kStoryA);

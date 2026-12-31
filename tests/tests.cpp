@@ -35,6 +35,7 @@
 #include "common/edge_arrow.h"
 #include "common/copy_retry.h"
 #include "common/key_context.h"
+#include "common/load_records.h"
 #include "common/clock.h"
 #include "common/fx_shot.h"
 #include "common/fx_state.h"
@@ -60,6 +61,7 @@
 #include "common/boss_state.h"
 #include "common/hit_batch.h"
 #include "common/enemy_twin.h"
+#include "common/people.h"
 #include "common/loot_request.h"
 #include "common/weather_state.h"
 #include "common/item_offer.h"
@@ -394,7 +396,7 @@ void test_coop_messages() {
     {
         // The newest event kind decodes, and so does a newer one (a newer
         // peer's): the session drops it. Kind 0 never decodes.
-        proto::GameEvent ev{proto::EventKind::GuestHit, std::vector<uint8_t>(17, 0x5A)};
+        proto::GameEvent ev{proto::EventKind::GuestHit, std::vector<uint8_t>(cdmp::hit_batch::kGuestHitSize, 0x5A)};
         auto p = proto::decode(proto::encode(make(ev)));
         auto* d = p ? std::get_if<proto::GameEvent>(&p->body) : nullptr;
         CHECK(d && d->kind == proto::EventKind::GuestHit && d->payload == ev.payload);
@@ -1363,6 +1365,13 @@ void test_enemy_zone_message() {
     CHECK(bytes.size() == 9 + 2 + 8);
     d = proto::decode_enemy_zone(bytes);
     CHECK(d && d->answer() && d->on() && d->caution() && d->factions == ans.factions && d->radius_m == 120.0f);
+    CHECK(!proto::decode_enemy_zone(proto::encode_enemy_zone(req))->people());
+    {
+        proto::EnemyZoneMsg also = req;
+        also.flags = proto::EnemyZoneMsg::kOn | proto::EnemyZoneMsg::kPeople;
+        const auto a = proto::decode_enemy_zone(proto::encode_enemy_zone(also));
+        CHECK(a && a->on() && a->people());
+    }
     // Everything else is refused.
     auto bad = proto::encode_enemy_zone(req);
     bad[0] |= 0x10;  // unknown flag
@@ -1654,12 +1663,14 @@ void test_enemy_zone_machine() {
 #include "edge_arrow_tests.inc"
 #include "copy_retry_tests.inc"
 #include "key_context_tests.inc"
+#include "pet_tests.inc"
 #include "share_gate_tests.inc"
 #include "story_tests.inc"
 #include "boss_tests.inc"
 #include "hits_tests.inc"
 #include "enemy_twin_tests.inc"
 #include "loot_request_tests.inc"
+#include "people_tests.inc"
 #include "weather_tests.inc"
 #include "item_offer_tests.inc"
 #include "fx_tests.inc"
@@ -1718,6 +1729,7 @@ int main() {
     test_edge_arrow();
     test_copy_retry();
     test_key_context();
+    test_pet_copy();
     {   // 0.5.92: deadline_reached
         CHECK(cdmp::deadline_reached(5, 0));                    // never set: no wait
         CHECK(cdmp::deadline_reached(3000000000u, 0));          // ... also past day 24.8 of uptime
@@ -1755,6 +1767,7 @@ int main() {
     test_enemy_twin();
     test_enemy_pos();
     test_zone_pick();
+    test_people();
     test_loot_request();
     test_weather();
     test_item_offer();

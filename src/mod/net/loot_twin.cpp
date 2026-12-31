@@ -878,7 +878,7 @@ void loot_rewrite_c2s(uint8_t* packet, uint16_t size) {
         const uint32_t attacker = u32_at(head + 6);
         const uint32_t own = capture_own_player_key();
         if (attacker == own && g_any_job) share_blow(packet + 5, n);
-        if (attacker != own && (!keys::is_class(attacker, keys::kClassWorld) || is_enemy_copy_key(attacker))) return;
+        if (attacker != own && (!keys::is_class(attacker, keys::kClassWorld) || keys::is_mod_key(attacker))) return;
         uint32_t target = 0, before = 0;
         if (!guarded_read(&target, packet + 5 + n - kTargetEntry, 4) || !is_valid_enemy_copy_key(target)) return;
         // Exactly one target entry (the loot hit is 1307 B: a longer head).

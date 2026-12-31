@@ -9,6 +9,7 @@
 // Quaternions are x, y, z, w (the game's order in Moves).
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 
@@ -63,6 +64,18 @@ inline constexpr float kPlaceAgreeM = 50.0f;
 inline bool agrees(const V3& p, const V3& state) {
     const float d = std::hypot(p.x - state.x, p.z - state.z);
     return std::isfinite(p.y) && d <= kPlaceAgreeM;  // false for NaN too
+}
+
+// `now` is where the horse was some places ago and it has been away since: what a warping horse's samples look
+// like. `before` is oldest first.
+inline bool there_and_back(const V3* before, size_t n, const V3& now) {
+    bool away = false;
+    while (n--) {
+        const float d = std::hypot(before[n].x - now.x, before[n].y - now.y, before[n].z - now.z);
+        if (d > 0.3f) away = true;
+        else if (away && d < 0.15f) return true;
+    }
+    return false;
 }
 
 // Where someone on a parent is: parent * seat when that agrees with their state position, else the state

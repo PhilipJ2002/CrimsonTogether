@@ -15,7 +15,8 @@ version receive nothing, except what you send them yourself.
   movement, position and area, health, buffs, death); your blows on enemies and the blows on you; short
   messages, marks, games and items you give; whether you want to share quests and whether your save was
   copied.
-- When you host, also the time of day, the weather and the enemies near you. While you both share quests and
+- When you host, also the time of day, the weather and the enemies near you, and, if your friend turned on
+  "Host's villagers", the ordinary people near the two of you. With "Your friend's pet" on, also your pet. While you both share quests and
   boss fights, also your quest steps and boss fights.
 - **Your voice**, but only while you hold the talk key (Mouse 4 at first) and are connected. To switch it off:
   "Voice chat" under "Co-op settings" in the launcher, or `enabled=0` under `[voice]` in `CrimsonTogether.ini`.

@@ -98,6 +98,37 @@ inline bool place(std::vector<uint8_t>& v, size_t base, const float pos[3], cons
     return flatten(v, base, nullptr);
 }
 
+// The game's last Move (`v`, from its start) made to say we are at `pos`, `rot` now: the sender's filler while
+// the game sends none. On a parent (a mount) +0x04 is the seat, relative to it, and Path.local the parent's own
+// place (ride_math.h): the seat stays and the parent goes the way we went since that Move. Writing our place
+// into both put the other game's horse where its rider sits (31-12). False if `v` is too short.
+// shortcut: on a parent it goes by how we went: a new seat pose of 25 cm or more within a pause moves the mount
+// too (getting off: until the first Move on foot, then the horse's own place is sent), and it is not turned. The
+// layout is checked on horses only (another parent's copy goes by our state position when the result is over 50 m
+// off). Read the mount's own place instead if a log shows any of these.
+inline bool move_to(std::vector<uint8_t>& v, const float pos[3], const float rot[4]) {
+    if (v.size() < kEnd) return false;
+    uint8_t* m = v.data();
+    if (has_parent(v, 0)) {
+        float shown[3], parent[3];
+        std::memcpy(shown, m + kShownPos, sizeof shown);
+        std::memcpy(parent, m + kLocalPos, sizeof parent);
+        for (int i = 0; i < 3; ++i) parent[i] += pos[i] - shown[i];
+        std::memcpy(m + kLocalPos, parent, sizeof parent);
+    } else {
+        std::memcpy(m + kWorldPos, pos, 12);
+        std::memcpy(m + kWorldRot, rot, 16);
+        std::memcpy(m + kLocalPos, pos, 12);  // second copy (equal when moving)
+        std::memcpy(m + kLocalRot, rot, 16);
+    }
+    std::memcpy(m + kShownPos, pos, 12);  // the one the other game shows
+    std::memcpy(m + kShownRot, rot, 16);
+    return true;
+}
+
+// Where a Move says its actor is in the world.
+inline size_t world_at(const std::vector<uint8_t>& v) { return has_parent(v, 0) ? kShownPos : kWorldPos; }
+
 // With no parent: a position at the map origin is not one (a relative read
 // on the sender's side); the last real one stands in. True if it did.
 inline bool fix_origin(std::vector<uint8_t>& v, size_t base, const float* last_good) {

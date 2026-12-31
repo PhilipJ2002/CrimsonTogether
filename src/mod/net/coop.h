@@ -132,6 +132,8 @@ private:
     uint32_t seen_generation_ms_ = 0;
     uint32_t last_spawn_sent_ = 0;       // its SpawnInfo.generation
     uint32_t announced_horse_ = 0;       // the horse that Spawn carried (0 = none)
+    uint32_t announced_pet_ = 0;         // the pet sent since that Spawn (0 = none)
+    uint32_t pet_sent_ms_ = 0;
 
     std::optional<proto::SpawnInfo> remote_spawn_;  // waiting to be loaded
     std::optional<proto::SpawnInfo> last_spawn_;    // latest received, to reload after a pause

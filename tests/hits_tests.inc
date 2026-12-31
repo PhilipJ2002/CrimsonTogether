@@ -5,6 +5,23 @@ void test_hits() {
     using hb::Bytes;
     const auto put32 = [](Bytes& b, size_t at, uint32_t v) { std::memcpy(b.data() + at, &v, 4); };
     const auto get32 = [](const Bytes& b, size_t at) { return hb::u32_at(b.data() + at); };
+    {  // a blow with no target (tag 7, nothing after it): still names its attack
+        Bytes f(hb::kFrameAccessor + 13 + 2, 0);
+        f[0] = 4, f[hb::kFrameAccessor + 13] = 7;
+        put32(f, hb::kFrameAccessor + 2, 0x2E437BC0), put32(f, hb::kFrameAccessor + 8, 25);
+        const auto h = hb::frame_head(f.data(), f.size());
+        CHECK(h && h->act == hb::act_key(0x2E437BC0, 25) && h->type == 0 && h->tag == 7);
+        CHECK(!hb::frame_head(f.data(), f.size() - 1) && !hb::frame_head(f.data(), 0));
+        f[hb::kFrameAccessor] = 1;  // a projectile's accessor does not fit in these bytes
+        CHECK(!hb::frame_head(f.data(), f.size()));
+        f[hb::kFrameAccessor] = 4;  // no such accessor
+        CHECK(!hb::frame_head(f.data(), f.size()));
+        f[hb::kFrameAccessor] = 0, f[0] = 2;  // a part of a split one
+        CHECK(!hb::frame_head(f.data(), f.size()));
+        put32(f, 5, 0xB01F0004);
+        const auto copy = [](uint32_t v) { return v == 0xB01F0004; };
+        CHECK(hb::find_u32(f.data(), f.size(), copy) == 0xB01F0004 && !hb::find_u32(f.data(), 8, copy));
+    }
     constexpr uint32_t kEnemy = 0xB0100223, kOther = 0xB0200005, kOwn = 0xA0201740, kTheirCopy = 0xA010F001;
     // An attack (type 0) or a projectile (type 1) of `attacker` on `target`; 0x11: the bytes nobody reads.
     const auto ata = [&](uint8_t type, uint32_t target, uint32_t attacker) {
@@ -371,6 +388,7 @@ void test_hits() {
     for (const uint8_t type : {uint8_t{0}, uint8_t{1}}) {
         Bytes hit = ata(type, kEnemy, kOwn);
         put_v(hit, 0x2D, {3, 2, 4});
+        hit[0x2C] = 0;  // it does not turn its target
         const auto aimed = [&](proto::Vec3 from, proto::Vec3 at, std::optional<proto::Quat> rot) {
             Bytes b = hit;
             hb::place_hit(b, at);
@@ -421,6 +439,28 @@ void test_hits() {
         put_v(b, 0x71, {100, 100, 100}), put_v(b, 0x7D, {0, 0, 1});  // a direction, not a point by it
         hb::place_hit(b, {200, 9, 300});
         CHECK(near_v(b, 0x7D, 0, 0, 1));
+
+        // A blow that turns its target (flags 0x10, +0x2C), learnt towards -Z and turned to face its attacker, given
+        // towards +X: the target turns with it and the blow stays frontal.
+        Bytes turns = hit;
+        turns[0x2C] = 1;
+        put_v(turns, 0x2D, {0, 2, -5});
+        hb::put(turns, 0x28, 3.14159265f);
+        const auto yaw_in = [](const Bytes& m) {
+            float y;
+            std::memcpy(&y, m.data() + 0x28, 4);
+            return y;
+        };
+        b = turns;
+        CHECK(hb::aim(b, {0, 0, 0}, {5, 0, 0}, identity));
+        CHECK(std::fabs(yaw_in(b) - 1.5708f) < 0.01f && std::fabs(angle_of(b)) < 0.01f);
+        b = turns;  // a real answer to this very blow: its yaw stays, the angle is against the target's rotation
+        CHECK(hb::aim(b, {0, 0, 0}, {5, 0, 0}, identity, false));
+        CHECK(yaw_in(b) == yaw_in(turns) && std::fabs(angle_of(b) - 1.5708f) < 0.01f);
+        turns[8] = 0xE7;  // without that flag the game does not turn it: the yaw stays
+        b = turns;
+        CHECK(hb::aim(b, {0, 0, 0}, {5, 0, 0}, identity));
+        CHECK(yaw_in(b) == yaw_in(turns) && std::fabs(angle_of(b) - 1.5708f) < 0.01f);
     }
     {   // the answer to a finishing hit of ours, and nothing else
         for (const uint32_t projectile : {0xF2EE2678u, 0xF653A168u}) {
@@ -543,5 +583,30 @@ void test_hits() {
         }
         CHECK(stuck_at_0 == 0);
         CHECK(deaths == 1000);
+    }
+    {
+        // An attack neither game has learnt counts like the sender's basic attack: the base most of its attacks have.
+        std::map<int, cdmp::LearntCombat::Attack> learnt;
+        CHECK(hb::basic_base_x10(learnt) == 0);
+        learnt[0].blows = 5;  // never did damage
+        learnt[1].base_votes = {{60, 20}};
+        CHECK(hb::basic_base_x10(learnt) == 60);
+        learnt[2].base_votes = {{240, 2}, {480, 1}};
+        CHECK(hb::basic_base_x10(learnt) == 240);  // a tie: the higher one
+        learnt[3].base_votes = {{60, 1}};
+        learnt[4].base_votes = {{240, 1}};
+        learnt[5].base_votes = {{240, 1}};
+        CHECK(hb::basic_base_x10(learnt) == 240);
+        // Used last, after the three known before it; off the network, so only above 0 and cut.
+        const auto base = [](int32_t theirs, double ours, double measured, int32_t basic) {
+            return hb::guest_base(theirs, ours, measured, basic, 120.0, 13.0);
+        };
+        CHECK(base(7000, 8, 9, 24000).hp == 7);
+        CHECK(base(0, 8, 9, 24000).hp == 8);
+        CHECK(base(0, 0, 9, 24000).hp == 9);
+        CHECK(base(0, 0, 0, 24000).hp == 24);
+        CHECK(std::string_view(base(0, 0, 0, 24000).source) == "their basic attack");
+        CHECK(base(0, 0, 0, 0).hp == 13 && base(-1, 0, 0, -24000).hp == 13);
+        CHECK(base(0, 0, 0, INT32_MAX).hp == 120);
     }
 }

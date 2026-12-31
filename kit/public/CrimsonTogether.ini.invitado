@@ -1,4 +1,4 @@
-; Crimson Together 0.6.2 - cooperativo / co-op - INVITADO / GUEST
+; Crimson Together 0.6.3 - cooperativo / co-op - INVITADO / GUEST
 ; Cada comentario va en espanol y despues en ingles. / Each comment is in Spanish, then in English.
 [general]
 ; Tu nombre (lo ve el otro jugador)
@@ -74,6 +74,11 @@ equip=1
 ; Su caballo (al bajarse, su personaje se recarga en 1-2 s)
 ; Their horse (when they get off, their character reloads in 1-2 s)
 horse=1
+; La mascota del otro. NUNCA probado en el juego. Para probarlo (guarda antes): activad los dos "Your friend's
+; pet" en Co-op settings del launcher. El launcher escribe esta clave segun ese interruptor; CrimsonTogether.user.ini no.
+; The other player's pet. NEVER tried in the game. To try it (save first): you both turn on "Your friend's pet"
+; under Co-op settings in the launcher. It writes this key from that switch; CrimsonTogether.user.ini does not change it.
+show_pet=0
 ; Dano "espejo" antiguo: apagado, ahora los enemigos se comparten (ver abajo)
 ; Old "mirror" damage: off, enemies are shared now (see below)
 damage=0
@@ -114,6 +119,19 @@ time_sync=2
 ; only see the copies of the host's; beyond 250 m yours come back.
 ; dry = only writes to CrimsonTogether.log what it would hide (nothing changes); 1 = on; 0 = off.
 suppress=1
+; GENTE DEL ANFITRION (NUEVO, SIN PROBAR en el juego): aldeanos y demas gente que no es enemiga. Con 1, cerca
+; del anfitrion ves a los suyos; cada uno tuyo se oculta cuando su copia ya esta en su sitio, o si el anfitrion
+; no lo tiene. Puede fallar el juego, no dejarte hablar o comerciar, o faltar alguien. 0 = apagado.
+; Alguien que una mision puso puede desaparecer y atascarla: apagalo y arranca el juego de nuevo desde el lanzador.
+; Para probarlo (guarda antes): activa "Host's villagers" en Co-op settings del launcher (solo cuenta para el
+; invitado). El launcher escribe esta clave segun ese interruptor; CrimsonTogether.user.ini no.
+; THE HOST'S PEOPLE (NEW, NOT TRIED in the game): villagers and others who are no enemy. With 1, near the host
+; you see theirs; each of yours is hidden once its copy stands in its place, or if the host does not have it.
+; The game may crash, you may not be able to talk or trade, or somebody may be missing. 0 = off.
+; A person a quest placed may vanish and stall that quest: turn it off and start the game again from the launcher.
+; To try it (save first): turn on "Host's villagers" under Co-op settings in the launcher (only the guest's
+; counts). The launcher writes this key from that switch; CrimsonTogether.user.ini does not change it.
+suppress_people=0
 suppress_radius_m=150
 suppress_off_m=250
 ; Si el anfitrion muere y reaparece lejos, la zona se mantiene estos segundos (0 = no)

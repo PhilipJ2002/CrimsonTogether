@@ -436,10 +436,23 @@ void CoopLink::update(const std::optional<proto::Vec3>& local_pos, const proto::
                 // Never again for this horse, even if it was not in the world by now.
                 announced_horse_ = horse_new ? horse : info->horse_key;
                 last_spawn_sent_ = info->generation;
+                announced_pet_ = 0;  // they drop it with each Spawn
                 log::info("Co-op: sent our character ({} bytes, spawn {})", bytes.size(),
                           info->generation);
                 // 0.5.52: and our current action right behind it, so the copy never stands with none
                 if (capture_resend_last_action()) log::info("Co-op: sent our current action with it");
+            }
+        }
+    }
+
+    // Our pet, behind our character ([coop] show_pet; never present with it off).
+    if (local_pos && !loading && gen != 0 && gen == announced_generation_ && now_ms - pet_sent_ms_ >= 5000) {
+        if (const uint32_t pet = capture_pet_present(); pet != announced_pet_) {
+            const auto info = pet ? capture_pet_info() : std::optional<proto::PetInfo>(std::in_place);
+            if (info && session_.send_reliable(proto::RelKind::Pet, proto::encode_pet(*info), now_ms)) {
+                announced_pet_ = pet;
+                pet_sent_ms_ = now_ms;
+                log::info("Co-op: {}", pet ? "sent our pet" : "told them our pet is gone");
             }
         }
     }
@@ -1490,6 +1503,7 @@ void CoopLink::forget_partner(uint32_t now_ms) {
     set_story_role(StoryRole::Off);
     drop_shared_world(now_ms, /*restore=*/true);  // a new partner is asked anew
     last_spawn_.reset();
+    puppet_pet(std::nullopt);
     remote_silent_ = false;
     // A new partner (or the same one after a reconnection) starts its silence
     // count now, not from before the link was lost: otherwise their fresh
@@ -1553,6 +1567,7 @@ bool CoopLink::accepts(proto::RelKind kind) const {
         case proto::RelKind::EnemyRemove:
         case proto::RelKind::EnemyState:
         case proto::RelKind::EnemyTwin:
+        case proto::RelKind::People:
         case proto::RelKind::Story:
             return !host;
         default:
@@ -1666,12 +1681,19 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         log::info("Co-op: received the other player's character ({} bytes, player 0x{:08X}, "
                   "spawn {})",
                   msg.bytes.size(), info->player_key, info->generation);
+        puppet_pet(std::nullopt);  // theirs comes again right after, if they have one
         last_spawn_ = *info;
         remote_spawn_ = std::move(*info);
         remote_silent_ = false;
         // A new load from them (other gear, another save): try it at once.
         copy_failures_ = 0;
         copy_wait_until_ms_ = now_ms;
+    } else if (msg.kind == proto::RelKind::Pet) {
+        if (auto pet = proto::decode_pet(msg.bytes)) {
+            puppet_pet(pet->load.empty() ? std::nullopt : std::move(pet));
+        } else {
+            log::warn("Co-op: malformed pet data ({} bytes) ignored", msg.bytes.size());
+        }
     } else if (msg.kind == proto::RelKind::Equip || msg.kind == proto::RelKind::Relay) {
         if (msg.bytes.size() < 4 || msg.bytes.size() > 4 + proto::kMaxEventPayload) return;
         uint32_t seq = 0;
@@ -1693,6 +1715,8 @@ void CoopLink::on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms)
         if (!apart_) enemy_on_spawn(msg.bytes);  // apart: sent before they heard of it, and again once we meet
     } else if (msg.kind == proto::RelKind::EnemyTwin) {
         if (!apart_) enemy_on_twin(msg.bytes);
+    } else if (msg.kind == proto::RelKind::People) {
+        if (!apart_) enemy_on_people(msg.bytes);
     } else if (msg.kind == proto::RelKind::EnemyState) {
         enemy_on_state(msg.bytes, delay_ms_);
     } else if (msg.kind == proto::RelKind::EnemyRemove) {

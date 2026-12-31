@@ -31,6 +31,8 @@ bool puppet_marks_hidden();
 // The icon (table offset, 0 = the game's) of the other player's enemy copies
 // when the game gives them none.
 void puppet_minimap_set_enemy_offset(int table_offset);
+// A copy of a townsperson: no enemy icon, the game decides. Until told otherwise a copy is an enemy.
+void puppet_minimap_set_peaceful(uint32_t copy, bool on);
 
 // Any thread, regularly: logs what happened in the hook.
 void puppet_minimap_tick();

@@ -22,6 +22,11 @@
 // we would see it twice. Unless the zone hides it, it comes back when the copy
 // goes, and 5 s after the copy died if it is still alive. Only with suppress=1
 // (not in a dry run).
+//
+// With suppress_people=1 also the townsfolk (common/people.h), by their own book: ours is hidden while the host's copy
+// stands for it, or when the host's complete list does not have it (people::left_over_goes), never by the zone; it
+// stays while we talk to it or it plays in a scene of ours; who died as a copy stays gone while we are together.
+// Nothing above changes for enemies.
 
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +34,7 @@
 #include <span>
 #include <string>
 
+#include "common/people.h"
 #include "common/protocol.h"
 
 namespace cdmp::net {
@@ -37,6 +43,7 @@ enum class SuppressMode : uint8_t { Off, DryRun, On };
 
 struct SuppressSettings {
     SuppressMode mode = SuppressMode::DryRun;  // [coop] suppress = 0 | dry | 1
+    bool people = false;                       // suppress_people: ask for the townsfolk too
     float radius_m = 150.0f;                   // suppress_radius_m
     float off_m = 250.0f;                      // suppress_off_m
     bool restore = true;                       // suppress_restore: give our natives back when nothing hides them
@@ -82,7 +89,10 @@ void suppress_on_answer(const proto::EnemyZoneMsg& answer);
 // Returns the EnemyZone{off} to send, if the host had been told.
 std::optional<proto::EnemyZoneMsg> suppress_stop(bool restore);
 // The host's copies, from enemy_relay.
-void suppress_copy_told(uint32_t copy, uint64_t identity);  // RelKind::EnemyTwin, its key already checked
+void suppress_copy_told(uint32_t copy, uint64_t identity, bool townsperson);  // RelKind::EnemyTwin, its key already checked
+void suppress_copy_coming(uint32_t copy, std::span<const uint8_t> load);      // its load came
+bool suppress_is_person_copy(uint32_t copy);                              // the calls below know by it
+void suppress_on_people(const people::List& list);                        // RelKind::People
 void suppress_copy_shown(uint32_t copy, std::span<const uint8_t> load);  // the game has it
 void suppress_copy_died(uint32_t copy, std::span<const uint8_t> load = {});  // load: of one still waiting
 void suppress_copy_gone(uint32_t copy, bool for_good);  // not in our client; for good: the host removed it

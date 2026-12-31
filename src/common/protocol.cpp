@@ -419,6 +419,35 @@ std::optional<SpawnInfo> decode_spawn(std::span<const uint8_t> bytes) {
     return info;
 }
 
+std::vector<uint8_t> encode_pet(const PetInfo& info) {
+    Writer w;
+    w.u32(info.user_key);
+    w.u32(info.player_key);
+    w.u32(info.pet_key);
+    write_vec3(w, info.pos);
+    w.u32(static_cast<uint32_t>(info.load.size()));
+    w.bytes(info.load);
+    return w.take();
+}
+
+std::optional<PetInfo> decode_pet(std::span<const uint8_t> bytes) {
+    Reader r(bytes);
+    PetInfo info;
+    info.user_key = r.u32();
+    info.player_key = r.u32();
+    info.pet_key = r.u32();
+    info.pos = read_vec3(r);
+    const uint32_t n = r.u32();
+    if (n > 0xFFFF) return std::nullopt;
+    info.load = r.bytes(n);
+    if (!r.ok() || !r.at_end() || (!info.load.empty() && info.load.size() < 256) ||
+        std::fabs(info.pos.x) > kMaxWorldCoord || std::fabs(info.pos.z) > kMaxWorldCoord ||
+        std::fabs(info.pos.y) > kMaxWorldHeight) {
+        return std::nullopt;
+    }
+    return info;
+}
+
 std::vector<uint8_t> encode_enemy_zone(const EnemyZoneMsg& msg) {
     Writer w;
     w.u8(msg.flags);
@@ -434,7 +463,7 @@ std::vector<uint8_t> encode_enemy_zone(const EnemyZoneMsg& msg) {
 
 std::optional<EnemyZoneMsg> decode_enemy_zone(std::span<const uint8_t> bytes) {
     constexpr uint8_t kKnown = EnemyZoneMsg::kOn | EnemyZoneMsg::kDryRun | EnemyZoneMsg::kCaution |
-                               EnemyZoneMsg::kAnswer;
+                               EnemyZoneMsg::kPeople | EnemyZoneMsg::kAnswer;
     Reader r(bytes);
     EnemyZoneMsg m;
     m.flags = r.u8();

@@ -744,6 +744,23 @@ void test_boss() {
         p.on_message({r}, 12000);
         CHECK(p.step(true, 13000).size() == 1);
     }
+    {   // One of no stage that can be read, as every boss on 4090: the host's copy waits while ours is there, and quest
+        // steps while blows go. Nothing about it is told.
+        boss::Fights f(1);
+        f.on_kept(7, 60010);
+        CHECK(f.own_here(60010, 1000) && !f.own_here(60011, 1000) && f.fight_until() == 0);
+        f.on_receipt(8, 500, 1000);
+        CHECK(f.fight_until() == 0);
+        f.on_struck_us(7, 2000);
+        CHECK(f.fight_until() == 2000 + boss::kFightMs && !f.take_message(3000));
+        f.on_receipt(7, 500, 5000);
+        CHECK(f.fight_until() == 5000 + boss::kFightMs && f.take_notes().size() == 1);
+        f.on_removed(7, 6000);
+        CHECK(!f.own_here(60010, 6000));
+        LoadSpec s;
+        s.origin = 'Q', s.b4090 = true;
+        CHECK(!boss::stage_of(make_load(s)));
+    }
     {   // the stage in a load
         LoadSpec s;
         s.origin = 'Q';

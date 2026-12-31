@@ -159,22 +159,40 @@ void note_named(std::span<const uint8_t> load) {
     const auto head = enemy_load::read_head(load);
     if (!head || is_enemy_copy_key(head->key)) return;
     uint32_t stage = 0;
+    std::span<const uint8_t> unread;
     if (enemy_load::is_excluded_variant(head->variant)) {
         // The hash of the stage's name, as in story::What::Start. (enemy_load::origin() only knows ambient ones.)
         const auto t0 = enemy_load::t0_offset(load);
         if (t0 && *t0 + 1047 <= load.size()) std::memcpy(&stage, load.data() + *t0 + 1043, 4);
+        else unread = load;  // 4090: where the name is in a load is not known (Stages::ai_leads looks for it)
     }
     const std::lock_guard lock(g_mutex);
-    g_stages.loaded(head->key, stage);
+    g_stages.loaded(head->key, stage, unread);
 }
 
 void note_ai_leads(uint32_t actor) {
     std::optional<uint32_t> stage;
+    size_t found_at = 0, unread = 0, t0 = 0;
     {
         const std::lock_guard lock(g_mutex);
-        stage = g_stages.ai_leads(actor);
+        const auto u = g_stages.unread.find(actor);
+        if (u != g_stages.unread.end()) {
+            if (const auto at = enemy_load::origin_at(u->second)) t0 = at->t0;
+        }
+        stage = g_stages.ai_leads(actor, &found_at);
+        if (const auto left = g_stages.unread.find(actor); left != g_stages.unread.end()) unread = left->second.size();
     }
-    if (stage) log::info("Quests: stage \"{:08X}\" is led by the boss 0x{:08X}: its steps stay with each game", *stage, actor);
+    if (stage) {
+        log::info("Quests: stage \"{:08X}\" is led by the boss 0x{:08X}: its steps stay with each game", *stage, actor);
+        if (found_at) {
+            log::info("Quests: its name is at byte {} of that boss's load (T0 at {})", found_at, t0);
+        }
+    }
+    static std::set<uint32_t> told;  // this thread only
+    if (unread && told.size() < 64 && told.insert(actor).second) {
+        log::info("Quests: the AI of boss 0x{:08X} is at its next phase, but its load ({} B) does not name one stage "
+                  "that runs here: the host's steps of that fight are not kept back", actor, unread);
+    }
 }
 
 // Why the guest may not ask its server for a quest step right now, or nullptr.

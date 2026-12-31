@@ -1,4 +1,4 @@
-; Crimson Together 0.6.2 - cooperativo (version de prueba) - INVITADO
+; Crimson Together 0.6.3 - cooperativo (version de prueba) - INVITADO
 [general]
 ; Tu nombre (lo ve el otro jugador)
 player_name=Jugador
@@ -60,6 +60,11 @@ offset_m=0
 equip=1
 ; Su caballo (monta y cabalga; al bajarse, su personaje se recarga en 1-2 s)
 horse=1
+; La mascota del otro. NUNCA probado en el juego. Para probarlo (guarda antes): show_pet=1 aqui en los dos PCs.
+; Con el launcher manda su interruptor "Your friend's pet" (Co-op settings), no este archivo ni CrimsonTogether.user.ini.
+; The other player's pet. NEVER tried in the game. To try it (save first): show_pet=1 here on both PCs. With the
+; launcher its switch "Your friend's pet" (Co-op settings) decides, not this file or CrimsonTogether.user.ini.
+show_pet=0
 ; Dano "espejo" antiguo (golpes del otro a enemigos de su mundo -> enemigo parecido del tuyo).
 ; Apagado: ahora los enemigos se comparten (ver abajo)
 damage=0
@@ -85,6 +90,13 @@ time_sync=2
 ; hostiles y ves solo las copias de los del anfitrion; a mas de 250 m vuelven los tuyos.
 ; dry = solo apunta en CrimsonTogether.log lo que ocultaria (no cambia nada); 1 = activado; 0 = apagado.
 suppress=1
+; GENTE DEL ANFITRION (NUEVO, SIN PROBAR en el juego): aldeanos y demas gente que no es enemiga. Con 1, cerca
+; del anfitrion ves a los suyos; cada uno tuyo se oculta cuando su copia ya esta en su sitio, o si el anfitrion
+; no lo tiene. Puede fallar el juego, no dejarte hablar o comerciar, o faltar alguien. 0 = apagado.
+; Alguien que una mision puso puede desaparecer y atascarla: pon 0 y arranca el juego de nuevo.
+; Para probarlo (guarda antes): suppress_people=1 aqui, solo el invitado. Con el launcher manda su interruptor
+; "Host's villagers" (Co-op settings), no este archivo ni CrimsonTogether.user.ini.
+suppress_people=0
 suppress_radius_m=150
 suppress_off_m=250
 ; Si el anfitrion muere y reaparece lejos, la zona se mantiene estos segundos (0 = no)

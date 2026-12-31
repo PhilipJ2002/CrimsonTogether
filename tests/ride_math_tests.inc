@@ -40,6 +40,11 @@ void test_ride_math() {
     CHECK(bare.p.x == state.x && bare.q.w == 1.0f);
     // A gallop (20 m/s) seen a second late still agrees.
     CHECK(rm::agrees({-10087.9f, 545.2f, -4540.1f}, state));
+    // A horse sent to where its rider sits and back, for one place or two; one that stays or goes on is not.
+    const rm::V3 at{-10581.8f, 558.0f, -4303.1f}, seat{-10581.3f, 559.6f, -4303.5f}, on{-10580.8f, 558.0f, -4303.1f};
+    const rm::V3 once[] = {{}, at, seat}, twice[] = {at, seat, seat}, still[] = {{}, at, at}, gone[] = {at, seat, on};
+    CHECK(rm::there_and_back(once, 3, at) && rm::there_and_back(twice, 3, at));
+    CHECK(!rm::there_and_back(still, 3, at) && !rm::there_and_back(once, 3, seat) && !rm::there_and_back(gone, 3, on));
 }
 
 void test_enemy_ride_filter() {

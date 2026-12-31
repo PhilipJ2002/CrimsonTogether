@@ -13,12 +13,16 @@ void test_enemy_twin() {
 
     {   // The wire: 12 bytes, and nothing else goes in.
         const auto b = et::encode({0xB01F0007, id(camp)});
-        CHECK(b.size() == 12);
+        CHECK(b.size() == 13);
         const auto m = et::decode(b);
-        CHECK(m && m->copy == 0xB01F0007 && m->identity == id(camp));
-        for (size_t n : {0, 4, 11, 13, 200}) CHECK(!et::decode(std::vector<uint8_t>(n, 'S')));
-        CHECK(!et::decode(std::vector<uint8_t>(12, 0)));     // no kind of origin
-        CHECK(!et::decode(std::vector<uint8_t>(12, 0xFF)));
+        CHECK(m && m->copy == 0xB01F0007 && m->identity == id(camp) && !m->townsperson);
+        CHECK(et::decode(et::encode({0xB01F0007, id(camp), true}))->townsperson);
+        auto bad = b;
+        bad[12] = 2;
+        CHECK(!et::decode(bad));
+        for (size_t n : {0, 4, 12, 14, 200}) CHECK(!et::decode(std::vector<uint8_t>(n, 'S')));
+        CHECK(!et::decode(std::vector<uint8_t>(13, 0)));     // no kind of origin
+        CHECK(!et::decode(std::vector<uint8_t>(13, 0xFF)));
     }
     {   // One identity in both worlds: a camp slot draws another individual in each.
         LoadSpec theirs = camp;
@@ -53,6 +57,17 @@ void test_enemy_twin() {
             const auto ours = et::spawn_of(make_load(unique)), copy = et::spawn_of(make_load(theirs));
             CHECK(ours && copy && et::same(*ours, *copy));
         }
+        // Ours is hidden only if a camp or a schedule placed it: any other boss may be a quest's (4090).
+        for (const char origin : {'S', 'F', '-', 'Q', '?'}) {
+            LoadSpec unique = bandit;
+            unique.variant = 54001, unique.origin = origin, unique.b4090 = true;
+            CHECK(et::own_spawn(make_load(unique)).has_value() == (origin == 'S' || origin == 'F'));
+            unique.variant = bandit.variant;
+            CHECK(origin == '?' || et::own_spawn(make_load(unique)));
+        }
+        LoadSpec member = road;  // a boss in a camp stays its camp's: matched and hidden like the rest
+        member.variant = 54001, member.b4090 = true, member.parent = 0xB0100009;
+        CHECK(et::own_spawn(make_load(member)));
         s.origin = 'S', s.origin_id = bandit.origin_id;
         CHECK(from_quest_stage(make_load(stage)) && !from_quest_stage(make_load(open)) &&
               !from_quest_stage(make_load(s)) && !from_quest_stage(std::vector<uint8_t>(30, 0)));
@@ -361,7 +376,7 @@ void test_enemy_pos() {
     // A minute of the biggest fight through the relay: every sweep of positions, and the rest the host sends (its own
     // moves, state, the enemies' actions and blows, acknowledgements: some 130 a second). Nothing may be dropped.
     namespace relay = net::relay;
-    for (uint32_t moving : {16u, 28u, 56u}) {
+    for (uint32_t moving : {16u, 28u, 56u, 88u}) {  // 88: with the townsfolk
         relay::RelayCore core(1, 2);
         net::RoomId room{};
         room[0] = 7;

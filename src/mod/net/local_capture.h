@@ -51,6 +51,11 @@ void capture_note_in_world(bool in_world);
 // Our horse's key if its template is captured and it is in the world now
 // (what capture_spawn_info would send), else 0.
 uint32_t capture_horse_present();
+// [coop] show_pet: send our pet (its load and its own messages). Off: present() is 0 and nothing goes.
+void capture_set_pet_enabled(bool on);
+// Our pet's key if its load is captured and it is in the world now, else 0.
+uint32_t capture_pet_present();
+std::optional<proto::PetInfo> capture_pet_info();
 // Our own player actor's key (0xA01...), 0 until a save was loaded.
 uint32_t capture_own_player_key();
 // Counters of our own player's deaths (NotifyHandleDeadAck), revives

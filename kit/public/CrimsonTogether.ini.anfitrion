@@ -1,4 +1,4 @@
-; Crimson Together 0.6.2 - cooperativo / co-op - ANFITRION / HOST
+; Crimson Together 0.6.3 - cooperativo / co-op - ANFITRION / HOST
 ; Cada comentario va en espanol y despues en ingles. / Each comment is in Spanish, then in English.
 [general]
 ; Tu nombre (lo ve el otro jugador)
@@ -74,6 +74,11 @@ equip=1
 ; Su caballo (al bajarse, su personaje se recarga en 1-2 s)
 ; Their horse (when they get off, their character reloads in 1-2 s)
 horse=1
+; La mascota del otro. NUNCA probado en el juego. Para probarlo (guarda antes): activad los dos "Your friend's
+; pet" en Co-op settings del launcher. El launcher escribe esta clave segun ese interruptor; CrimsonTogether.user.ini no.
+; The other player's pet. NEVER tried in the game. To try it (save first): you both turn on "Your friend's pet"
+; under Co-op settings in the launcher. It writes this key from that switch; CrimsonTogether.user.ini does not change it.
+show_pet=0
 ; Dano "espejo" antiguo: apagado, ahora los enemigos se comparten (ver abajo)
 ; Old "mirror" damage: off, enemies are shared now (see below)
 damage=0
@@ -107,9 +112,11 @@ copy_attack_slots=2
 ; Time of day: the host sends theirs and the guest takes it (1 = send yours)
 time_sync=1
 ; ZONA DE ENEMIGOS (experimental): la decide el INVITADO con su suppress=. Cuando la pide, copias todos
-; tus enemigos de la zona (no solo los que luchan). Aqui no cambia nada; necesita enemy_auto=1.
+; tus enemigos de la zona (no solo los que luchan), y la gente cercana si activa "Host's villagers" (sin
+; probar). Aqui no cambia nada; necesita enemy_auto=1.
 ; ENEMY ZONE (experimental): the GUEST decides it with their suppress=. When they ask, all your enemies
-; in the zone are copied (not only those fighting). It changes nothing here; it needs enemy_auto=1.
+; in the zone are copied (not only those fighting), and the people nearby if they turn on "Host's
+; villagers" (not tried). It changes nothing here; it needs enemy_auto=1.
 suppress=dry
 
 [voice]

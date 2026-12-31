@@ -11,6 +11,8 @@ internal static partial class WindowTests
         var a = Open(then: s => { s.Lobby(s.Mika, ready: true); s.Shell.Show(Screen.Coop); });
         Shots.Setting<CheckBox>(a, "HorseCopy").IsChecked = false;
         check(!Settings.Load().HorseCopy && a.Shell.Ready, "settings: a switch saves at once, and ready stays when only I see it");
+        Shots.Setting<CheckBox>(a, "Villagers").IsChecked = Shots.Setting<CheckBox>(a, "ShowPet").IsChecked = true;
+        check(Settings.Load() is { Villagers: true, ShowPet: true } && a.Shell.Ready, "settings: the villagers and pet boxes are saved");
         foreach (var name in new[] { "ShareStory", "Voice" })
         {
             Scene.Wait(a.Shell.ReadyAsync());

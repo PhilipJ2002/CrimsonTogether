@@ -133,7 +133,7 @@ void test_traffic_stats() {
         CHECK(T::key_name(T::make_key(T::kEvent, 1)) == "ev:Move");
         CHECK(T::key_name(T::make_key(T::kReliable, 9)) == "rel:Loading");
         CHECK(T::key_name(T::make_key(T::kEvent, proto::kMaxEventKind)) == "ev:Weather");
-        CHECK(T::key_name(T::make_key(T::kReliable, proto::kMaxRelKind)) == "rel:Pair");
+        CHECK(T::key_name(T::make_key(T::kReliable, proto::kMaxRelKind)) == "rel:Pet");
         CHECK(T::key_name(T::make_key(T::kEvent, 200)) == "ev:200");
     }
     {
@@ -294,7 +294,7 @@ void test_session_loading_kind_is_new() {
     // Loading is a known kind now; an older build (kMaxRelKind 8) acknowledges
     // and drops it, which is what made a protocol bump unnecessary.
     // 0.5.69: Chat (10) came after it the same way.
-    static_assert(static_cast<uint8_t>(proto::RelKind::Pair) == proto::kMaxRelKind);
+    static_assert(static_cast<uint8_t>(proto::RelKind::Pet) == proto::kMaxRelKind);
     static_assert(static_cast<uint8_t>(proto::RelKind::Loading) < proto::kMaxRelKind);
     static_assert(static_cast<uint8_t>(proto::RelKind::Loading) > 8);
     Harness h;

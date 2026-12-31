@@ -1,5 +1,7 @@
 #include "mod/net/horse_diag.h"
 
+#include "common/load_records.h"
+
 #include <windows.h>
 
 #include <atomic>
@@ -103,14 +105,19 @@ void read_restore_data(uintptr_t cc, uint8_t (&raw)[0x10], uint64_t& f8) {
     }
 }
 
-bool is_copy(uint32_t key) { return key == kCopyHorse || is_enemy_copy_key(key); }
+bool is_copy(uint32_t key) {
+    return key == kCopyHorse || key == load_records::kPetCopy || is_enemy_copy_key(key);
+}
 
 bool watched(uint32_t key) {
     return is_copy(key) || (key && key == g_watch_real.load(std::memory_order_relaxed));
 }
 
 const char* who(uint32_t key) {
-    return key == kCopyHorse ? "COPY" : is_enemy_copy_key(key) ? "ENEMY COPY" : "real";
+    return key == kCopyHorse                  ? "COPY"
+           : key == load_records::kPetCopy    ? "PET COPY"
+           : is_enemy_copy_key(key)           ? "ENEMY COPY"
+                                              : "real";
 }
 
 // Same "shape" = same nullness of every field (pointers themselves change).

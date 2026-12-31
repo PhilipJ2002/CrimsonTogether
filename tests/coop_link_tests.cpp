@@ -186,6 +186,7 @@ void enemy_on_spawn(const Bytes& b) {
 void enemy_on_twin(const Bytes& b) {
     if (g_run) return run_check(g_copies.count(copy_at(b, 0)) != 0, "a twin before its enemy");
     call("enemy_twin " + hex(b)); }
+void enemy_on_people(const Bytes& b) { if (!g_run) call("enemy_people " + hex(b)); }
 void enemy_on_remove(const Bytes& b) {
     if (g_run) return void(g_copies.erase(copy_at(b, 0)));
     call("enemy_remove " + hex(b)); }
@@ -233,6 +234,8 @@ Kills capture_kills() { return g_kills; }
 OwnLife capture_own_life() { return g_life; }
 uint64_t capture_game_clock_ms() { return 0; }
 uint32_t capture_horse_present() { return 0; }
+uint32_t capture_pet_present() { return 0; }
+std::optional<proto::PetInfo> capture_pet_info() { return std::nullopt; }
 uint32_t capture_own_player_key() { return g_own; }
 uint32_t capture_template_generation() { return 0; }
 uint64_t event_timestamp(const proto::GameEvent&) { return 0; }
@@ -265,6 +268,7 @@ bool puppet_spawned() { return g_puppet; }
 bool puppet_take_reload_request() { return false; }
 std::optional<proto::Vec3> puppet_take_reload_at() { return std::nullopt; }
 void puppet_forget() { g_puppet = false; }
+void puppet_pet(std::optional<proto::PetInfo>) {}
 std::optional<proto::Vec3> puppet_position() { return std::nullopt; }
 std::optional<proto::Vec3> puppet_position_with_them() { return std::nullopt; }
 std::optional<proto::Vec3> puppet_remote_position() { return std::nullopt; }

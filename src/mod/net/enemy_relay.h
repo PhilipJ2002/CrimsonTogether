@@ -49,6 +49,8 @@ bool enemy_hostile_in_combat(uint32_t key);
 // it as fighting us (enemy_note_guest_blow).
 bool enemy_guest_may_hit(uint32_t key);
 void enemy_note_guest_blow(uint32_t key);
+// Host: a townsperson while the guest shares them (people.h): never killed by command for the guest.
+bool enemy_is_civilian(uint32_t key);
 // One of our world's NPCs hangs from our player (a grab, a finisher).
 bool enemy_held_by_us(uint32_t key);
 
@@ -100,10 +102,13 @@ void enemy_set_receive_enabled(bool on);
 void enemy_on_spawn(const std::vector<uint8_t>& bytes);
 // Network thread: a copy of the other side's enemies is loaded here.
 bool enemy_copy_loaded(uint32_t copy);
+// Any thread: the keys of those copies.
+std::vector<uint32_t> enemy_copies_here();
 void enemy_on_remove(const std::vector<uint8_t>& bytes);
 // The spawn identity of the host's enemy behind a copy (RelKind::EnemyTwin): our own one of the
 // same is hidden while the copy is loaded here.
 void enemy_on_twin(const std::vector<uint8_t>& bytes);
+void enemy_on_people(const std::vector<uint8_t>& bytes);  // RelKind::People
 // Network thread: the other side changed (new partner, restart, link lost):
 // our copies sent there are forgotten (to be sent again) and the copies of
 // theirs here are removed.

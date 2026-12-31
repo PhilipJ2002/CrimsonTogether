@@ -20,7 +20,10 @@
 #include "common/enemy_pos.h"
 #include "common/enemy_twin.h"
 #include "common/enemy_zone.h"
+#include "common/hit_batch.h"
 #include "common/keys.h"
+#include "common/load_records.h"
+#include "common/people.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/game_clock.h"
 #include "mod/game/offsets.h"
@@ -29,6 +32,7 @@
 #include "mod/net/local_capture.h"
 #include "mod/net/loot_twin.h"
 #include "mod/net/native_suppress.h"
+#include "mod/net/puppet_minimap.h"
 #include "mod/net/remote_puppet.h"
 #include "mod/net/horse_diag.h"
 #include "mod/net/share_state.h"
@@ -100,6 +104,16 @@ std::map<uint32_t, Bytes> g_loads;    // world NPC key -> its ActorLoadDataAck p
 constexpr size_t kKeptActions = 4;
 std::map<uint32_t, std::deque<Bytes>> g_actions;
 std::map<uint32_t, uint32_t> g_sent;  // world NPC key -> copy key we announced
+std::set<uint32_t> g_people_sent;     // of them, townsfolk (people_tick): counted apart from the enemies
+Bytes g_people_told;                  // the last RelKind::People sent; empty: none to this zone
+// What the guest asked for (the zone of phase 5, below).
+struct PartnerZone {
+    bool on = false, dry = false, caution = false;
+    float radius = 150.0f;
+    uint32_t seq = 0;
+    bool people = false;  // the guest asks for townsfolk too ([coop] suppress_people)
+};
+PartnerZone g_partner_zone;  // under g_mutex
 // World NPC key -> when it last showed it is fighting: battle state != 0, a
 // blow at our player or the other player's copy, or a blow from our player.
 // "Aimed" alone is not enough: 4,138 fleeing animals aim at the player, and
@@ -213,6 +227,7 @@ struct WaitingCopy {
     std::span<const uint8_t> load() const { return std::span(spawn).subspan(8, u32_at(spawn.data() + 4)); }
 };
 std::map<uint32_t, WaitingCopy> g_copies;   // the copies loaded here, by key
+std::mutex g_copies_keys;                   // held to add or remove one, and by enemy_copies_here
 std::map<uint32_t, uint32_t> g_copy_variant;  // copy key -> its enemy variant (load +0x18), for loot_twin
 std::map<uint32_t, uint64_t> g_report_due;  // copy key -> when to log where it is
 std::map<uint32_t, int> g_report_tries;     // copy key -> looks while it was still not placed
@@ -383,7 +398,8 @@ int strip_spawn_identity(Bytes& load) {
 // Our network keys on the receiving side: never a real actor there.
 bool is_network_key(uint32_t v) {
     return is_enemy_copy_key(v) || v == kPuppetUser || v == kPuppetPlayer || v == 0xB010F001 || v == 0xB010F002 ||
-           v == 0xB010F003;
+           v == 0xB010F003 ||
+           v == load_records::kPetCopy || v == load_records::kPetCopyParty;
 }
 
 // A copy key for a new enemy copy: net ids go round 1..kMaxNetId, skipping
@@ -580,6 +596,19 @@ bool is_schedule_only(uint32_t action) {
 }
 constexpr uint32_t kActionStandUp = 0x5BD8B2C2;  // leaving a schedule pose (common chart)
 
+// Read only, for why a sitting or working person only stands at the other player's: a copy goes without the schedule
+// identity that gives a person its sit/work clips (read in the exe, never seen live). So the clips an actor holds, next
+// to its action: our own people in a schedule action should hold some, the host's copies none (enemy_tick).
+constexpr size_t kClipLines = 40;
+std::set<uint32_t> g_clips_logged;  // our own people already logged (under g_mutex)
+void log_own_clips_locked(uint32_t key, uint32_t action) {
+    if (g_clips_logged.size() >= kClipLines || g_clips_logged.count(key)) return;
+    const auto clips = game::actor_clip_count(key);
+    if (!clips) return;  // not readable: its next action tries again
+    g_clips_logged.insert(key);
+    log::info("Enemy relay: clips: our own 0x{:08X} holds {} with schedule action 0x{:08X}", key, *clips, action);
+}
+
 // Caller holds g_mutex. On a copy's main-layer StartActionReq (+4 the action
 // before, +8 the new one): a schedule-only action becomes wait_default, and
 // so does standing up from one while not fighting (the copy already stands).
@@ -633,7 +662,8 @@ void calm_pose_locked(Bytes& req, uint32_t key) {
 
 // `epoch`: the partner it was decided for (0 = the current one); another one
 // since then and nothing is sent. True if it was sent.
-bool send_enemy(uint32_t key, const char* why, uint32_t epoch = 0) {
+// `townsperson`: people_tick's send; the guest is told, or it takes the copy for an enemy.
+bool send_enemy(uint32_t key, const char* why, uint32_t epoch = 0, bool townsperson = false) {
     if (capture_key_alarm()) return false;  // the game uses keys in our range (local_capture.cpp)
     Bytes load, action;
     uint32_t copy = 0;
@@ -645,6 +675,7 @@ bool send_enemy(uint32_t key, const char* why, uint32_t epoch = 0) {
         if (l == g_loads.end() || g_sent.count(key)) return false;
         load = l->second;
         spawn = enemy_twin::spawn_of(load);
+        if (!spawn && townsperson) spawn = people::spawn_of(load);  // faction 0
         auto a = g_actions.find(key);
         if (a != g_actions.end()) {
             for (const Bytes& b : a->second) action.insert(action.end(), b.begin(), b.end());
@@ -707,7 +738,10 @@ bool send_enemy(uint32_t key, const char* why, uint32_t epoch = 0) {
             g_sent.erase(key);
             return false;
         }
-        if (spawn) g_outgoing.emplace_back(proto::RelKind::EnemyTwin, enemy_twin::encode({copy, spawn->identity}));
+        if (spawn) {
+            g_outgoing.emplace_back(proto::RelKind::EnemyTwin,
+                                    enemy_twin::encode({copy, spawn->identity, townsperson}));
+        }
         g_outgoing.emplace_back(proto::RelKind::EnemySpawn, std::move(msg));
         // Its current HP right behind (the load carries the HP it was loaded with).
         if (auto hp = g_last_hp.find(key); hp != g_last_hp.end()) {
@@ -756,6 +790,7 @@ void remove_locked(uint32_t key) {
     g_retired[it->second - kEnemyCopyBase] = GetTickCount64();
     g_outgoing.emplace_back(proto::RelKind::EnemyRemove, std::move(msg));
     g_sent.erase(it);
+    g_people_sent.erase(key);
 }
 
 void remove_sent() {
@@ -769,6 +804,7 @@ void remove_sent() {
             g_retired[copy - kEnemyCopyBase] = GetTickCount64();
         }
         g_sent.clear();
+        g_people_sent.clear();
         if (!msg.empty()) g_outgoing.emplace_back(proto::RelKind::EnemyRemove, msg);
     }
     log::info("Enemy relay: removing {} enemy copies", msg.size() / 4);
@@ -795,12 +831,6 @@ uint64_t g_me_last_ms = 0;
 // nearest the guest; one goes beyond radius + 20 m, unless the guest is near
 // it or busy with its camp (zone_pick, common/enemy_zone.h). Outside the zone
 // (or in the guest's dry run) the relay works as before.
-struct PartnerZone {
-    bool on = false, dry = false, caution = false;
-    float radius = 150.0f;
-    uint32_t seq = 0;
-};
-PartnerZone g_partner_zone;               // under g_mutex
 std::vector<uint32_t> g_learnt_factions;  // under g_mutex: hostile by our own fights (shared with the guest)
 constexpr size_t kMaxLearntFactions = 64;
 constexpr size_t kCopiesMax = 56;  // with those not of the zone: they get what the zone does not need, 8 at least
@@ -996,6 +1026,87 @@ bool far_from_us(const proto::Vec3& at, const proto::Vec3& me) {
     return distance(at, me) > kAutoDropRadius && !(g_guest_at && distance(at, *g_guest_at) <= kAutoDropRadius);
 }
 
+// The townsfolk near either of us (common/people.h), after the enemies and with what they left of the tick's sends; and
+// at most once a second the list of the civilians near us that have no copy.
+uint64_t g_people_ms = 0, g_unsettled_ms = 0;  // unsettled: we travelled or loaded, not everybody may be here yet
+void people_tick(const proto::Vec3& me, uint64_t now, uint32_t epoch, size_t sends) {
+    constexpr uint64_t kSettleMs = 10000;
+    struct One {
+        uint32_t key;
+        bool sent, wanted;  // wanted: it may get a copy of its own accord
+        bool as_enemy;      // its copy is an enemy's (it fights): the guest still keeps its own townsperson
+        enemy_twin::Spawn spawn;
+        float d_host, d;  // metres from us, and from the nearer of us
+    };
+    std::vector<uint32_t> civilians, gone;
+    std::optional<proto::Vec3> guest;
+    {
+        std::lock_guard lock(g_mutex);
+        guest = g_guest_at;
+        for (const auto& [key, load] : g_loads) {  // the head alone: the game's thread waits for this lock
+            const auto head = enemy_load::read_head(load);
+            if (head && head->type == 3 && people::is_civilian(head->faction)) civilians.push_back(key);
+        }
+        for (uint32_t key : g_people_sent) {
+            if (!g_loads.count(key)) gone.push_back(key);
+        }
+    }
+    std::vector<One> close_by;
+    for (uint32_t key : civilians) {
+        const auto at = game::actor_world_position(key);
+        if (!at) continue;
+        const float d_host = enemy_load::flat_distance(*at, me);
+        const float d = guest ? std::min(d_host, enemy_load::flat_distance(*at, *guest)) : d_host;
+        std::lock_guard lock(g_mutex);
+        const auto l = g_loads.find(key);
+        if (l == g_loads.end()) continue;
+        if (d > people::kDropM) {
+            if (g_people_sent.count(key)) gone.push_back(key);
+            continue;
+        }
+        if (const auto spawn = people::spawn_of(l->second)) {
+            const bool wanted = !g_corpses.count(key) && !g_refused.count(key) && people::alone(l->second);
+            const bool sent = g_sent.count(key) != 0;
+            close_by.push_back({key, sent, wanted, sent && !g_people_sent.count(key), *spawn, d_host, d});
+        }
+    }
+    std::sort(close_by.begin(), close_by.end(), [](const One& a, const One& b) { return a.d < b.d; });
+    size_t copies = 0;
+    {
+        std::lock_guard lock(g_mutex);
+        if (epoch != g_partner_epoch) return;
+        for (uint32_t key : gone) {
+            log::info("People: 0x{:08X} is gone or far from both of us; its copy removed", key);
+            remove_locked(key);
+        }
+        copies = g_people_sent.size();
+    }
+    bool waiting = false;
+    people::List list;
+    for (One& p : close_by) {
+        if (p.wanted && !p.sent && p.d <= people::kNearM && copies < people::kMax) {
+            if (sends < kZoneSendsPerTick && send_enemy(p.key, "a townsperson", epoch, true)) {
+                std::lock_guard lock(g_mutex);
+                g_people_sent.insert(p.key);
+                ++sends, ++copies, p.sent = true;
+            } else {
+                waiting = true;
+            }
+        }
+        if ((!p.sent || p.as_enemy) && p.d_host <= people::kDropM) list.apart.push_back(p.spawn);
+    }
+    if (now - g_people_ms < 1000) return;
+    g_people_ms = now;
+    list.complete = !waiting && now - g_unsettled_ms >= kSettleMs;
+    Bytes bytes = people::encode(list);
+    std::lock_guard lock(g_mutex);
+    if (epoch != g_partner_epoch || bytes == g_people_told) return;
+    g_people_told = bytes;
+    g_outgoing.emplace_back(proto::RelKind::People, std::move(bytes));
+    log::info("People: {} copied for the other player, {} near us with no copy{}", copies, list.apart.size(),
+              list.complete ? " | complete" : "");
+}
+
 void zone_tick(const PartnerZone& z, const proto::Vec3& me, bool me_jumped, uint64_t now, uint32_t epoch) {
     std::map<uint32_t, uint32_t> sent;
     std::vector<uint32_t> learnt;
@@ -1006,6 +1117,7 @@ void zone_tick(const PartnerZone& z, const proto::Vec3& me, bool me_jumped, uint
         sent = g_sent;
         learnt = g_learnt_factions;
     }
+    if (me_jumped || sniffer_world_loading()) g_unsettled_ms = now;
     const ZonePick pick = me_jumped ? ZonePick{} : pick_zone(z, me);
     const auto& all = pick.all;
     std::set<uint32_t> with_guest;
@@ -1027,12 +1139,23 @@ void zone_tick(const PartnerZone& z, const proto::Vec3& me, bool me_jumped, uint
     }
     const enemy_load::ZoneRules rules{z.caution, learnt};
     std::vector<std::pair<float, uint32_t>> spare;  // copies that make room for others when full: metres, key
+    std::set<uint32_t> townsfolk;
+    {
+        std::lock_guard lock(g_mutex);
+        townsfolk = g_people_sent;
+    }
     for (const auto& [key, copy] : sent) {
+        if (townsfolk.count(key)) continue;  // people_tick's
         bool zone_enemy, fighting;
         {
             std::lock_guard lock(g_mutex);
             zone_enemy = is_zone_enemy_locked(key, rules);
-            fighting = !zone_enemy && (fighting_locked(key, now) || is_stage_fight_locked(key));
+            // A townsman's day is a schedule in no table, so it reads as a stage's: calm, he stayed an enemy's copy
+            // for good. It goes, and people_tick sends him again as a townsperson (a scene's stays).
+            const auto l = g_loads.find(key);
+            const auto man = z.people && l != g_loads.end() ? people::spawn_of(l->second) : std::nullopt;
+            fighting = !zone_enemy &&
+                       (fighting_locked(key, now) || ((!man || man->stage) && is_stage_fight_locked(key)));
         }
         const auto p = game::actor_world_position(key);
         const float d = p ? enemy_load::flat_distance(*p, me) : 0.0f;
@@ -1072,7 +1195,9 @@ void zone_tick(const PartnerZone& z, const proto::Vec3& me, bool me_jumped, uint
         for (const auto& c : all) {
             if ((c.with_guest || c.d_host <= radius) && !g_sent.count(c.key)) wanted.push_back(&c);
         }
-        for (const auto& [key, copy] : g_sent) ++(is_zone_enemy_locked(key, rules) ? count : others);
+        for (const auto& [key, copy] : g_sent) {
+            if (!g_people_sent.count(key)) ++(is_zone_enemy_locked(key, rules) ? count : others);
+        }
         // Full: corpses make room (the guest keeps one with its loot), then
         // copies beyond the radius (kept by kZoneDropExtra), farthest first.
         if (count >= kZoneMax && !wanted.empty()) {
@@ -1114,6 +1239,7 @@ void zone_tick(const PartnerZone& z, const proto::Vec3& me, bool me_jumped, uint
         if (count >= kZoneMax || sends >= kZoneSendsPerTick) break;
         if (send_enemy(c->key, c->engaged ? "zone, fighting" : "zone", epoch)) ++count, ++sends;
     }
+    if (z.people) people_tick(me, now, epoch, sends);
     zone_reject_log(z.radius, me, rules, now);
 }
 
@@ -1215,6 +1341,39 @@ void auto_tick() {
     }
 }
 
+uint64_t steady_now_ms() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+
+struct Died {
+    uint64_t came, due;  // when its death came; when the guest's game gets it (steady ms)
+    int actions = 3;     // still to log
+};
+std::map<uint32_t, Died> g_dying;       // host: copied enemies that just died (under g_mutex)
+std::map<uint32_t, Died> g_copy_death;  // guest: copies that just died (network thread)
+
+// The first actions after a death, on both sides, so a test can compare the two screens: on the host, the falls its
+// game picked for its enemy and which way it faced; on the guest, what arrived of them for the copy (that is not yet
+// proof they played).
+void log_after_death(std::map<uint32_t, Died>& died, uint32_t key, const char* who, const Bytes& req) {
+    const auto d = died.find(key);
+    if (d == died.end()) return;
+    const uint64_t since = steady_now_ms() - d->second.came;
+    static std::atomic<int> logged{0};
+    if (since < 5000 && logged++ < 60) {
+        float at[3], rot[4];
+        log::info("Enemy relay: {} 0x{:08X} {} ms after its death: action 0x{:08X} lower 0x{:08X}, {}", who, key, since,
+                  u32_at(req.data() + 8), u32_at(req.data() + off::kActionLowerNew),
+                  enemy_copy::shown(req, kActionMoveData, at, rot)
+                      ? std::format("yaw {:.2f} at ({:.1f}, {:.1f})",
+                                    hit_batch::yaw_of({rot[0], rot[1], rot[2], rot[3]}), at[0], at[2])
+                      : std::string("no place in it"));
+    }
+    if (!--d->second.actions || since >= 5000) died.erase(d);
+}
+
 }  // namespace
 
 uint32_t enemy_variant(uint32_t key) {
@@ -1253,7 +1412,20 @@ bool enemy_hostile_in_combat(uint32_t key) {
     return a != g_at_us.end() && now - a->second < kAimedMs;
 }
 
+bool enemy_is_civilian(uint32_t key) {
+    std::lock_guard lock(g_mutex);
+    return g_people_sent.count(key) != 0;  // one that was sent because it fights is an enemy, whatever its faction
+}
+
 bool enemy_guest_may_hit(uint32_t key) {
+    bool townsperson = false, fighting = false;
+    {
+        std::lock_guard lock(g_mutex);
+        townsperson = g_people_sent.count(key) != 0;
+        fighting = fighting_locked(key, GetTickCount64());
+    }
+    // One who only looked at a player is no fight: a townsman takes the guest's blows only in one.
+    if (townsperson) return fighting && enemy_hostile_in_combat(key);
     if (enemy_hostile_in_combat(key)) return true;
     if (suppress_is_hidden(key)) return false;
     std::lock_guard lock(g_mutex);
@@ -1307,6 +1479,10 @@ void enemy_observe_s2c(const uint8_t* packet, size_t size) {
         msg.insert(msg.end(), body.begin(), body.end());
         if (op == kOpVaryHPAck || op == kOpNotifyHandleDeadAck) {
             g_outgoing.emplace_back(proto::RelKind::EnemyState, std::move(msg));
+            if (op == kOpNotifyHandleDeadAck) {
+                if (g_dying.size() > 64) g_dying.clear();
+                g_dying.insert_or_assign(key, Died{steady_now_ms(), 0});
+            }
         } else if (g_out_events.size() < 512) {
             g_out_events.push_back({proto::EventKind::EnemyAct, std::move(msg)});
         }
@@ -1419,6 +1595,7 @@ void enemy_observe_c2s(const uint8_t* packet, size_t size) {
     if (!action && !rotate) return;
     const uint32_t key = u32_at(packet + 5);
     std::lock_guard lock(g_mutex);
+    if (action && g_dying.count(key)) log_after_death(g_dying, key, "our enemy", Bytes(packet + 5, packet + size));
     // Copied already: relay it as it happens.
     if (auto sent = g_sent.find(key); sent != g_sent.end() && !(action && on_mount_locked(packet + 5))) {
         Bytes ev(2);
@@ -1433,6 +1610,7 @@ void enemy_observe_c2s(const uint8_t* packet, size_t size) {
         }
     }
     if (!action || !g_loads.count(key)) return;
+    if (const uint32_t next = u32_at(packet + 5 + 8); is_schedule_only(next)) log_own_clips_locked(key, next);
     auto& list = g_actions[key];
     list.emplace_back(packet + 5, packet + size);
     while (list.size() > kKeptActions) list.pop_front();
@@ -1468,7 +1646,7 @@ proto::EnemyZoneMsg enemy_on_zone_request(const proto::EnemyZoneMsg& req) {
     std::optional<float> computed;
     if (req.on() && !req.dry_run()) {
         if (const auto me = my_position()) {
-            const PartnerZone asked{true, false, req.caution(), req.radius_m, req.seq};
+            const PartnerZone asked{true, false, req.caution(), req.radius_m, req.seq, req.people()};
             computed = pick_zone(asked, *me).radius;
         }
     }
@@ -1476,7 +1654,8 @@ proto::EnemyZoneMsg enemy_on_zone_request(const proto::EnemyZoneMsg& req) {
         std::lock_guard lock(g_mutex);
         const PartnerZone before = g_partner_zone;
         was_relaying = before.on && !before.dry;
-        g_partner_zone = {req.on(), req.dry_run(), req.caution(), req.radius_m, req.seq};
+        g_partner_zone = {req.on(), req.dry_run(), req.caution(), req.radius_m, req.seq, req.people()};
+        if (!was_relaying) g_people_told.clear();
         // Without our position (loading) a zone already on keeps its smaller radius.
         const float radius = computed ? *computed : before.on ? std::min(g_zone_radius, req.radius_m) : req.radius_m;
         if (std::fabs(radius - g_zone_radius) >= 0.5f) {
@@ -1575,9 +1754,7 @@ std::vector<proto::GameEvent> enemy_host_tick() {
         sent = g_sent;
     }
     // GetTickCount64 moves in steps of 15.6 ms: with it 66 ms came out as 78 or more.
-    const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                               std::chrono::steady_clock::now().time_since_epoch())
-                                               .count());
+    const uint64_t now = steady_now_ms();
     if (sent.empty() || now - g_last_sample_ms < kPosIntervalMs) return out;
     g_last_sample_ms = now;
     for (const auto& [key, copy] : sent) {
@@ -1634,7 +1811,7 @@ namespace {
 constexpr size_t kMaxLoadSize = 16 * 1024;     // enemy loads are 6.6-11 KB (enemigos-del-anfitrion.md §0)
 constexpr size_t kMaxKeptCorpses = 32;         // copies the sender removed, kept for their loot (kLootKeepMs)
 // Loaded + waiting. Never the limit with a sender like us: one refused here is not sent again.
-constexpr size_t kMaxCopiesHere = kCopiesMax + kMaxKeptCorpses + 8;
+constexpr size_t kMaxCopiesHere = kCopiesMax + people::kMax + kMaxKeptCorpses + 8;
 constexpr float kMaxLoadDistance = 300.0f;     // a copy farther than this from us waits (not loaded yet)
 constexpr uint64_t kCopyQuarantineMs = 10000;  // as the sender's kNetIdQuarantineMs
 constexpr float kMaxWorldXZ = 1e6f, kMaxWorldY = 1e5f;
@@ -1665,6 +1842,7 @@ uint64_t g_first_action_logged = 0, g_refused_logged = 0, g_odd_control_logged =
 
 std::deque<WaitingCopy> g_waiting;
 std::map<uint32_t, uint64_t> g_removed_at;  // copy key -> when its copy here was removed
+std::set<uint32_t> g_unshown;  // townsfolk copies loaded, ours still there until they stand
 
 // Copies that went wrong here: 2 s after loading, far from the place their
 // load gave (a player 11-28: 0xB01F0010 665 m off, 0xB01F0012 8.5 km off; good
@@ -1948,7 +2126,7 @@ std::optional<proto::Vec3> spawn_place(const Bytes& spawn);
 // Nobody will see this copy: ours stands there again, and too many of them end the hiding.
 void copy_failed(const WaitingCopy& w) {
     static uint64_t logged = 0;
-    suppress_copy_placed(false);
+    if (!suppress_is_person_copy(w.copy)) suppress_copy_placed(false);  // the breaker counts enemies
     const bool ours = suppress_ours_back(w.copy, w.load());
     if (!w.dead.empty()) suppress_copy_died(w.copy, w.load());  // it died while waiting: its camp stays hidden
     if (log_turn(logged)) {
@@ -2013,10 +2191,16 @@ void load_copy(WaitingCopy& w) {
     g_copy_variant[w.copy] = variant;
     if (place) g_copy_place[w.copy] = *place;
     g_report_due[w.copy] = now_ms() + 2000;
-    suppress_copy_shown(w.copy, w.load());
+    const bool person = suppress_is_person_copy(w.copy);
+    puppet_minimap_set_peaceful(w.copy, person && !w.after_us);  // set for every copy: its key was another's before
+    if (person) g_unshown.insert(w.copy);                        // ours goes only once this one stands there (show_tick)
+    else suppress_copy_shown(w.copy, w.load());
     const Bytes hp = w.hp, dead = w.dead;  // enemy_on_state keeps the last HP
     const uint64_t delay = w.state_delay_ms;
-    g_copies[w.copy] = std::move(w);
+    {
+        std::lock_guard lock(g_copies_keys);
+        g_copies[w.copy] = std::move(w);
+    }
     if (!hp.empty()) enemy_on_state(hp, delay);
     if (!dead.empty()) enemy_on_state(dead, delay);
 }
@@ -2098,7 +2282,9 @@ void load_waiting() {
     }
     const uint64_t now = now_ms();
     std::stable_sort(g_waiting.begin(), g_waiting.end(), [&](const WaitingCopy& a, const WaitingCopy& b) {
-        return load_turn(a.after_us, a.pos, *me) < load_turn(b.after_us, b.pos, *me);
+        // Townsfolk after every enemy.
+        return std::pair(suppress_is_person_copy(a.copy), load_turn(a.after_us, a.pos, *me)) <
+               std::pair(suppress_is_person_copy(b.copy), load_turn(b.after_us, b.pos, *me));
     });
     for (auto it = g_waiting.begin(); it != g_waiting.end();) {
         if (it->pos && enemy_load::flat_distance(*it->pos, *me) > kMaxLoadDistance) {
@@ -2168,9 +2354,54 @@ void note_removed(uint32_t copy) {
     g_removed_at[copy] = now;
 }
 
+// The death goes in this much later than what came with it, so its hit goes in first, as on the host's game (the
+// host sends both in one loop, the reliable death first). The death's action is sent later still: the host's game picks
+// it after the death.
+// shortcut: a hit that arrives more than this after its death goes in after it (the "hit on copy" line says so); one
+// ordered stream for both needs a protocol bump.
+constexpr uint64_t kDeathAfterHitMs = 10;
+
+// The other side's hit (or restriction) on a copy here, its keys already ours. A hit leaves a line of what the game
+// was given. For our own blows the mod wrote the push and the attacker's side itself (guest_hits.cpp), so those two
+// only show what arrived; the other player's are their game's own. Ours are counted apart: theirs never use up our lines.
+uint64_t g_our_hits_logged = 0, g_their_hits_logged = 0;
+void inject_hit(uint16_t op, const Bytes& m, uint64_t delay_ms) {
+    puppet_inject_s2c(op, m, delay_ms);  // in step with its actions
+    if (op != kOpAttackTargetAck || !hit_batch::is_attack_target(m.data(), m.size())) return;
+    const uint32_t copy = u32_at(m.data()), attacker = u32_at(m.data() + 4);
+    const bool ours = attacker == capture_own_player_key();
+    uint64_t& n = ours ? g_our_hits_logged : g_their_hits_logged;
+    if (n++ >= 80 && n % 50) return;
+    std::string order;
+    if (const auto d = g_copy_death.find(copy); d != g_copy_death.end()) {
+        const auto left = static_cast<int64_t>(d->second.due) - static_cast<int64_t>(steady_now_ms() + delay_ms);
+        order = left > 0 ? std::format(", goes in {} ms before its death", left) : std::string(", goes in AFTER its death");
+    }
+    const auto push = hit_batch::vec3_at(m, hit_batch::kAtaPush);
+    const auto from = hit_batch::vec3_at(m, hit_batch::kAtaOrigin), at = hit_batch::vec3_at(m, hit_batch::kAtaTargetPos);
+    float angle = 0, yaw = 0, knock = 0;
+    proto::Quat rot2;
+    std::memcpy(&angle, m.data() + hit_batch::kAtaAngle, 4);
+    std::memcpy(&yaw, m.data() + hit_batch::kAtaYaw, 4);
+    std::memcpy(&knock, m.data() + hit_batch::kAtaKnock, 4);
+    std::memcpy(&rot2, m.data() + hit_batch::kAtaRot2, sizeof rot2);
+    log::info("Enemy relay: hit on copy 0x{:08X} from 0x{:08X}{}: push ({:.2f}, {:.2f}), attacker side ({:.2f}, {:.2f}), "
+              "angle {:.2f}, turn {} yaw {:.2f}, flags 0x{:02X}, +0x41 {:.2f}, +0xB3 yaw {:.2f}, attack 0x{:08X}{}",
+              copy, attacker, ours ? " (us)" : "", push.x, push.z, from.x - at.x, from.z - at.z, angle,
+              m[hit_batch::kAtaYawSet], yaw, m[hit_batch::kAtaFlags], knock, hit_batch::yaw_of(rot2),
+              u32_at(m.data() + 0x24), order);
+}
+
 }  // namespace
 
 bool enemy_copy_loaded(uint32_t copy) { return g_copies.count(copy) != 0; }
+
+std::vector<uint32_t> enemy_copies_here() {
+    std::lock_guard lock(g_copies_keys);
+    std::vector<uint32_t> keys;
+    for (const auto& [copy, w] : g_copies) keys.push_back(copy);
+    return keys;
+}
 
 void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t delay_ms) {
     if (ev.payload.size() < 4) return;
@@ -2193,6 +2424,7 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
                 }
                 continue;
             }
+            if (g_unshown.count(s.copy)) g_copies[s.copy].pos = proto::Vec3{f[0], f[1], f[2]};
             const float inv = 1.0f / std::sqrt(f[3] * f[3] + f[4] * f[4] + f[5] * f[5] + f[6] * f[6]);
             puppet_enemy_move(s.copy, s.ts, {f[0], f[1], f[2]}, {f[3] * inv, f[4] * inv, f[5] * inv, f[6] * inv},
                               ts_shift_ms, delay_ms);
@@ -2229,10 +2461,14 @@ void enemy_on_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t de
                 log::info("Enemy relay: riding action of copy 0x{:08X} left out (no mount copy here)", u32_at(req.data()));
             return;
         }
+        if (op == kOpStartActionReq && u32_at(req.data() + off::kActionTarget) == capture_own_player_key()) {
+            puppet_minimap_set_peaceful(u32_at(req.data()), false);  // it turned on us
+        }
         scrub_message(op, req, u32_at(req.data()), capture_own_player_key());
         if (op == kOpAttackTargetAck || op == kOpApplyActionRestrictionAck) {
-            puppet_inject_s2c(op, req, delay_ms);  // hit reaction, in step with its actions
+            inject_hit(op, req, delay_ms);  // hit reaction, in step with its actions
         } else {
+            if (op == kOpStartActionReq) log_after_death(g_copy_death, u32_at(req.data()), "copy", req);
             puppet_enemy_action(op, req, ts_shift_ms, delay_ms);
         }
     }
@@ -2254,10 +2490,16 @@ void remove_copy_now(uint32_t copy, bool by_host = true) {
     const auto here = g_copies.find(copy);
     if (here == g_copies.end()) return;
     suppress_copy_gone(copy, by_host && !here->second.back);
-    g_copies.erase(here);
+    g_unshown.erase(copy);
+    puppet_minimap_set_peaceful(copy, false);
+    {
+        std::lock_guard lock(g_copies_keys);
+        g_copies.erase(here);
+    }
     g_copy_variant.erase(copy);
     g_copy_place.erase(copy);
     g_dead_copies.erase(copy);
+    g_copy_death.erase(copy);
     loot_forget_copy(copy);
     g_report_due.erase(copy);
     g_report_tries.erase(copy);
@@ -2272,6 +2514,7 @@ void remove_copy_paced(uint32_t copy) {
     if (!g_copies.count(copy)) return;
     if (std::find(g_remove_queue.begin(), g_remove_queue.end(), copy) != g_remove_queue.end()) return;
     g_action_watch.erase(copy);
+    g_unshown.erase(copy);  // with no watch it would read as standing, and ours be hidden behind it
     g_report_due.erase(copy);
     g_report_tries.erase(copy);
     g_remove_queue.push_back(copy);
@@ -2348,6 +2591,7 @@ void enemy_on_spawn(const std::vector<uint8_t>& bytes) {
         }
         return;
     }
+    suppress_copy_coming(copy, std::span(bytes).subspan(8, n));
     const size_t actions = spawn_actions(bytes);  // the newest is the last
     g_waiting.push_back({copy, bytes, {}, {}, 0, spawn_now(bytes),
                          actions && aims_at_us(bytes.data() + 8 + n + (actions - 1) * kStartActionReqSize)});
@@ -2466,8 +2710,26 @@ void actions_tick() {
 }
 }  // namespace
 
+namespace {
+// A townsperson's copy that has its action and stands where the host has that one: now ours may go, no sooner.
+void show_tick() {
+    constexpr float kStandsM = 5.0f;
+    for (auto it = g_unshown.begin(); it != g_unshown.end();) {
+        const auto here = g_copies.find(*it);
+        const auto at = here == g_copies.end() || g_action_watch.count(*it) ? std::nullopt : game::actor_world_position(*it);
+        if (!at || !here->second.pos || distance(*at, *here->second.pos) > kStandsM) {
+            ++it;
+            continue;
+        }
+        suppress_copy_shown(here->first, here->second.load());
+        it = g_unshown.erase(it);
+    }
+}
+}  // namespace
+
 void enemy_tick() {
     actions_tick();
+    show_tick();
     own_enemy_tick();
     load_waiting();
     enemy_kept_corpses_tick();
@@ -2488,6 +2750,12 @@ void enemy_tick() {
             continue;
         }
         const auto here = g_copies.find(copy);
+        if (const auto clips = game::actor_clip_count(copy);
+            clips && here != g_copies.end() && spawn_actions(here->second.spawn)) {
+            const Bytes& spawn = here->second.spawn;  // its newest action closes it
+            log::info("Enemy relay: clips: the host's copy 0x{:08X} holds {}, loaded with action 0x{:08X}", copy, *clips,
+                      u32_at(spawn.data() + spawn.size() - kStartActionReqSize + 8));
+        }
         const proto::Vec3 put = here != g_copies.end() && here->second.pos ? *here->second.pos : place->second;
         const auto verdict = copy_place::judge(*at, put, kBadJumpM);
         if (verdict == copy_place::Verdict::NotPlacedYet) {
@@ -2509,7 +2777,7 @@ void enemy_tick() {
             lost.push_back(copy);
         } else if (verdict == copy_place::Verdict::Elsewhere) {
             wrong.push_back(copy);
-        } else {
+        } else if (!suppress_is_person_copy(copy)) {
             suppress_copy_placed(true);
         }
         g_report_tries.erase(copy);
@@ -2558,17 +2826,35 @@ void enemy_on_state(const std::vector<uint8_t>& bytes, uint64_t delay_ms) {
         return;
     }
     if (op == kOpVaryHPAck) here->second.hp = bytes;  // it may have to wait again
+    // +4 stat | +8 u64 HP x1000. Each drop, capped: a session's log shows their numbers arrive (not the bar).
+    if (op == kOpVaryHPAck && u32_at(payload.data() + 4) == 0x000F4240) {
+        static std::map<uint32_t, uint64_t> s_hp;
+        static uint32_t s_log = 0;
+        uint64_t hp;
+        std::memcpy(&hp, payload.data() + 8, 8);
+        uint64_t& last = s_hp[copy];
+        if ((!last || hp < last) && s_log++ < 200) {
+            log::info("Enemy relay: received from the other player's game: copy 0x{:08X} at {} hp", copy, hp / 1000);
+        }
+        last = hp;
+    }
     if (!untranslate(payload)) return;
     scrub_message(op, payload, copy, capture_own_player_key());
-    puppet_inject_s2c(op, payload, delay_ms);  // in step with its actions
+    const uint64_t after = op == kOpNotifyHandleDeadAck ? kDeathAfterHitMs : 0;
+    puppet_inject_s2c(op, payload, delay_ms + after);  // in step with its actions
     if (op == kOpNotifyHandleDeadAck) {
+        g_copy_death.insert_or_assign(copy, Died{steady_now_ms(), steady_now_ms() + delay_ms + after});
         here->second.back = false;   // it would wait and load again alive
         g_dead_copies.insert(copy);  // a corpse's place reads (0, 0, 0): not a wrong copy
+        // Ours is gone with it all the same, though the copy never stood.
+        if (g_unshown.erase(copy)) suppress_copy_shown(copy, here->second.load());
         suppress_copy_died(copy);
         // Its loot is the other player's, unless we helped kill it: then our
         // server's twin of it gives us ours (loot_twin.h).
         const auto v = g_copy_variant.find(copy);
-        const bool twin = loot_on_copy_died(copy, v != g_copy_variant.end() ? v->second : 0, delay_ms);
+        // A townsperson's death never kills one of ours, nor makes a twin of it.
+        const bool twin = !suppress_is_person_copy(copy) &&
+                          loot_on_copy_died(copy, v != g_copy_variant.end() ? v->second : 0, delay_ms);
         if (const uint32_t own = capture_own_player_key(); own && !twin) {
             Bytes empty(5);
             empty[0] = 4;
@@ -2580,7 +2866,14 @@ void enemy_on_state(const std::vector<uint8_t>& bytes, uint64_t delay_ms) {
             puppet_inject_s2c(kOpRemoveLootableAck, gone, delay_ms + kNoLootAfterMs);
         }
         if (log_turn(g_died_logged)) {
-            log::info("Enemy relay: enemy copy 0x{:08X} died ({})", copy, twin ? "loot from its twin" : "no loot here");
+            const auto place = [](const std::optional<proto::Vec3>& at) {
+                return at ? std::format("({:.1f}, {:.1f})", at->x, at->z) : std::string("?");
+            };
+            const auto rot = game::actor_world_rotation(copy);
+            log::info("Enemy relay: enemy copy 0x{:08X} died ({}); it faces yaw {} at {}, we stand at {}", copy,
+                      twin ? "loot from its twin" : "no loot here",
+                      rot ? std::format("{:.2f}", hit_batch::yaw_of(*rot)) : std::string("?"),
+                      place(game::actor_world_position(copy)), place(my_position()));
         }
     }
 }
@@ -2591,7 +2884,16 @@ void enemy_on_twin(const std::vector<uint8_t>& bytes) {
         if (log_turn(g_refused_logged)) log::warn("Enemy relay: malformed twin message ({} bytes) ignored", bytes.size());
         return;
     }
-    suppress_copy_told(m->copy, m->identity);
+    suppress_copy_told(m->copy, m->identity, m->townsperson);
+}
+
+void enemy_on_people(const std::vector<uint8_t>& bytes) {
+    const auto list = people::decode(bytes);
+    if (!list) {
+        if (log_turn(g_refused_logged)) log::warn("Enemy relay: malformed people list ({} bytes) ignored", bytes.size());
+        return;
+    }
+    if (g_receive_enabled) suppress_on_people(*list);  // without copies nobody of ours is left over
 }
 
 void enemy_reset_partner() {
@@ -2602,6 +2904,8 @@ void enemy_reset_partner() {
         sent = g_sent.size();
         for (const auto& [key, copy] : g_sent) g_retired[copy - kEnemyCopyBase] = GetTickCount64();
         g_sent.clear();
+        g_people_sent.clear();
+        g_people_told.clear();
         g_outgoing.clear();
         g_out_events.clear();
         g_partner_zone = {};  // a new guest asks again
@@ -2618,13 +2922,18 @@ void enemy_reset_partner() {
         note_removed(copy);
         horse_diag_forget_copy(copy);
     }
-    g_copies.clear();
+    {
+        std::lock_guard lock(g_copies_keys);
+        g_copies.clear();
+    }
+    g_unshown.clear();
     suppress_copies_reset();
     g_action_watch.clear();
     g_kept_corpses.clear();
     g_copy_variant.clear();
     g_copy_place.clear();
     g_dead_copies.clear();  // g_bad_enemies stays: same world, same enemies
+    g_copy_death.clear();
     g_waiting.clear();
     g_report_due.clear();
     g_report_tries.clear();

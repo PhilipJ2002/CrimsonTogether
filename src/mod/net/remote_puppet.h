@@ -164,6 +164,10 @@ void puppet_want_rope_bend(bool on);
 // ([coop] horse=1; experimental, off by default). Call before
 // puppet_install_climb_fix.
 void puppet_set_horse_enabled(bool on);
+// [coop] show_pet (default off, never tried in the game): load and drive a copy of the sender's pet.
+void puppet_set_pet_enabled(bool on);
+// The sender's pet as it arrived (nullopt: none). It comes and goes with their character.
+void puppet_pet(std::optional<proto::PetInfo> info);
 // [coop] ride_follow (default on): see watch_ride_follow in remote_puppet.cpp.
 void puppet_set_ride_follow(bool on);
 // Our own horse's StartActionReq (capture thread): its lower-layer action may

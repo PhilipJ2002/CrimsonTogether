@@ -48,6 +48,7 @@ int main() {
             CHECK(c.coop_enabled && c.net_transport_steam, file);
             CHECK(c.net_role_host == (std::string(role) == "anfitrion"), file);
             CHECK(c.voice_enabled && c.voice_ptt_key == VK_XBUTTON1, file);
+            CHECK(!c.coop_suppress_people, file);  // off: never tried in the game
             std::string first;
             std::ifstream in(ini);
             std::getline(in, first);

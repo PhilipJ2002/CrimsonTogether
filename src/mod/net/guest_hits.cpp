@@ -25,6 +25,7 @@
 #include "common/hit_batch.h"
 #include "common/keys.h"
 #include "mod/net/local_capture.h"
+#include "mod/net/native_suppress.h"
 #include "mod/net/remote_puppet.h"
 #include "mod/net/share_state.h"
 #include "mod/net/troc_sniffer.h"
@@ -76,9 +77,10 @@ constexpr uint32_t kPuppetPlayer = 0xA010F001;
 static_assert(kAarSize == cdmp::game::build_4090::kAarSize && kAarSource == cdmp::game::build_4090::kAarSource,
               "a port moved the restriction's fields: read the others again too (common/hit_batch.h)");
 constexpr size_t kTargetEntry = cdmp::game::build_4090::kFrameEventEntry;  // DoFrameEventReq target entry size (game/offsets.h)
-constexpr size_t kGuestHitSize = 17;  // u32 copy | u32 action hash | u32 frame | u8 accessor type, kGuestStaggers | i32 base x1000
 constexpr uint8_t kFlagsClean = 0xF7;  // AttackTargetAck +8: a clean blow
 constexpr uint8_t kFlagsNoDamage = 0xE3;  // frames that never hurt (pieza4-capturas.md §2.1)
+// An attack neither game has learnt counts like the sender's basic attack (guest_base); this is only for
+// a sender who has learnt no damage at all.
 constexpr double kDefaultBase = 13.0;  // median base of the table (pieza4-capturas.md §6.2)
 // The other player's blows are requests to hurt OUR enemies through our own
 // server, so they are bounded (security review H6, seguridad-combate.md):
@@ -194,13 +196,6 @@ std::set<uint64_t> g_stale;
 std::deque<double> g_gear_ratios;
 constexpr double kRatioAgree = 0.05, kRatioSame = 0.03;
 
-int mode_of(const std::map<int, int>& votes) {
-    int best = 0, n = 0;
-    for (const auto& [v, c] : votes) {
-        if (c > n) best = v, n = c;
-    }
-    return best;
-}
 int votes_of(const std::map<int, int>& votes) {
     int n = 0;
     for (const auto& [v, c] : votes) n += c;
@@ -321,6 +316,69 @@ const char* boss_refuses(uint32_t enemy, int64_t hp, uint64_t now) {
     return boss_refusal(story_shared(), cutscene, hp, b != g_bosses.end() && b->second.invulnerable(now));
 }
 
+// How far the nearest copy here is from our player, m; < 0: none here or not readable. A dead one
+// reads the map origin, so it is never near.
+float nearest_copy_m(uint32_t own) {
+    const auto us = game::actor_world_position(own);
+    if (!us) return -1;
+    float best = -1;
+    for (const uint32_t copy : enemy_copies_here()) {
+        if (suppress_is_person_copy(copy)) continue;  // a townsperson is not a missed blow
+        const auto at = game::actor_world_position(copy);
+        if (!at) continue;
+        const float d = std::hypot(at->x - us->x, at->y - us->y, at->z - us->z);
+        if (best < 0 || d < best) best = d;
+    }
+    return best;
+}
+
+// Blows that never become a GuestHit, so a session's log tells which attack does nothing in the other
+// world: another request of ours that names a copy here (a grab, a skill), and a blow of ours close to a
+// copy that names none (it missed, or our server picks its targets and has no copy) or came in parts.
+// Sniffer writer thread only.
+// shortcut: "close" is 10 m, so plain misses in a fight show too: compare with the "we hit" lines.
+constexpr float kNearCopyM = 10.0f;
+void log_unsent(uint16_t op, const uint8_t* p, size_t n) {
+    static std::set<uint16_t> s_ops;
+    static std::map<uint64_t, std::pair<uint32_t, uint32_t>> s_acts;  // blows that named a copy | logged naming none
+    static uint32_t s_none = 0, s_parts = 0;
+    if (op != kOpDoFrameEventReq) {
+        if (s_ops.size() >= 20 || s_ops.count(op)) return;
+        const auto here = enemy_copies_here();  // any 4 bytes may look like a copy's key: only one that is here
+        if (here.empty()) return;
+        if (const uint32_t copy = find_u32(p, n, [&](uint32_t v) { return std::ranges::find(here, v) != here.end(); })) {
+            s_ops.insert(op);
+            log::info("Piece 4: our request {} ({} B) names the copy 0x{:08X}: not a blow we pass on", op, n, copy);
+        }
+        return;
+    }
+    const uint32_t own = capture_own_player_key();
+    if (!own) return;
+    const auto head = frame_head(p, n);
+    if (!head) {
+        if (!n || p[0] == 4 || s_parts >= 6) return;
+        const float d = nearest_copy_m(own);
+        if (d < 0 || d > kNearCopyM) return;
+        ++s_parts;
+        log::info("Piece 4: a blow came in parts (part {}, {} B) {:.1f} m from a copy: not passed on", p[0], n, d);
+        return;
+    }
+    if (u32_at(p + 1) != own) return;
+    const auto targets = targets_of(p, n);
+    auto& [named, none] = s_acts[head->act];
+    if (std::ranges::any_of(targets, is_enemy_copy_key)) {
+        ++named;
+        return;
+    }
+    if (none >= 3 || s_none >= 80) return;  // a few of each attack
+    const float d = nearest_copy_m(own);
+    if (d < 0 || d > kNearCopyM) return;
+    ++none, ++s_none;
+    log::info("Piece 4: our attack {} named no copy, {:.1f} m from one ({} B, accessor type {}, tag {}, {} other "
+              "target(s); {} of its blows named one so far)",
+              act_text(head->act), d, n, head->type, head->tag, targets.size(), named);
+}
+
 // Our server learns of a blow ~9 ms after our DoFrameEventReq (pieza4-capturas.md §4.1).
 void on_attack_target(const uint8_t* p, size_t n, uint32_t own) {
     const uint32_t target = u32_at(p), attacker = u32_at(p + 4);
@@ -343,6 +401,12 @@ void on_attack_target(const uint8_t* p, size_t n, uint32_t own) {
         Attack& a = g_attacks[act];
         ++a.blows;
         if (flags == kFlagsNoDamage) ++a.no_damage;
+        // An attack we have no damage for counts like our basic one in the other player's world: what our own
+        // game says of it (F7 clean, 84 blocked, 87 and E3 nothing) tells why.
+        static std::set<std::pair<uint64_t, uint8_t>> s_flags;
+        if (a.base_votes.empty() && s_flags.size() < 40 && s_flags.insert({act, flags}).second) {
+            log::info("Piece 4: our blow {} (no damage learnt yet) came back with flags {:02X}", act_text(act), flags);
+        }
         a.ata.assign(p, p + n);
         g_last_blow[target] = {act, flags, t};
         return;
@@ -423,7 +487,15 @@ void on_damaged(const uint8_t* p, size_t n, uint32_t own) {
     const uint32_t target = u32_at(p);
     if (const auto boss = g_bosses.find(target); boss != g_bosses.end()) boss->second.our_damage(u32_at(p + 0x0C));
     auto b = g_last_blow.find(target);
-    if (b == g_last_blow.end() || now_ms() - b->second.ms > 100 || b->second.flags != kFlagsClean) return;
+    if (b == g_last_blow.end() || now_ms() - b->second.ms > 100) return;
+    if (b->second.flags != kFlagsClean) {
+        static uint32_t s_odd = 0;
+        if (b->second.flags && learnt_base_locked(b->second.act) <= 0 && s_odd++ < 30) {
+            log::info("Piece 4: our blow {} (flags {:02X}) did {:.1f} hp: not a clean blow, not learnt",
+                      act_text(b->second.act), b->second.flags, u32_at(p + 0x0C) / 1000.0);
+        }
+        return;
+    }
     const double hp = u32_at(p + 0x0C) / 1000.0;
     const uint32_t variant = enemy_variant(target);
     if (hp <= 0 || !variant) return;
@@ -570,7 +642,7 @@ void finish_survivors() {
             if (const auto o = g_origins.find(enemy); o != g_origins.end()) origin = o->second;
         }
         const bool fighting = enemy_hostile_in_combat(enemy);
-        if (!may_cheat(origin, f.fatal, fighting)) {
+        if (!may_cheat(origin, f.fatal, fighting) || enemy_is_civilian(enemy)) {
             // One left stunned: ~5 s later, by itself (on_fatal).
             log::info("Piece 4: enemy 0x{:08X} survived both finishing blows and {}: {}", enemy,
                       fighting || f.fatal ? "may belong to a quest" : "is not fighting us",
@@ -615,7 +687,9 @@ bool guest_hits_aim_s2c(uint8_t* packet, size_t size) {
     }
     Bytes ata(packet + 5, packet + size);
     const Bytes old = ata;
-    if (!aim(ata, a.from, a.at, a.rot)) return false;
+    // Its yaw stays the server's: whether our finisher turns its target, and which way, is not known (logged below),
+    // and the host's screen, the better of the two, does not change on a guess.
+    if (!aim(ata, a.from, a.at, a.rot, /*turns=*/false)) return false;
     if (a.copy_here) {  // theirs, not ours: also not learnt as an attack of ours
         put(ata, 4, kPuppetPlayer);
         for (const size_t at : {kAtaAccessor + 1, kAtaAccessor + 19}) {  // a projectile's owner and shooter
@@ -638,10 +712,13 @@ bool guest_hits_aim_s2c(uint8_t* packet, size_t size) {
         std::memcpy(&was, old.data() + kAtaAngle, 4);
         std::memcpy(&is, ata.data() + kAtaAngle, 4);
         const auto hit = vec3_at(old, kAtaTargetPos);
+        float yaw = 0;
+        std::memcpy(&yaw, ata.data() + kAtaYaw, 4);
         log::info("Piece 4: finishing hit on 0x{:08X} turned to come from them: push x,z {} -> {}, angle {:.2f} -> "
-                  "{:.2f}, attacker x,z {} -> {}, its target position {:.1f} m from the enemy{}",
+                  "{:.2f}, attacker x,z {} -> {}, its target position {:.1f} m from the enemy, flags 0x{:02X} turn {} "
+                  "yaw {:.2f}{}",
                   enemy, push(old), push(ata), was, is, side(old), side(ata),
-                  std::hypot(hit.x - a.at.x, hit.y - a.at.y, hit.z - a.at.z),
+                  std::hypot(hit.x - a.at.x, hit.y - a.at.y, hit.z - a.at.z), ata[kAtaFlags], ata[kAtaYawSet], yaw,
                   a.copy_here ? "" : " [their copy is not here: still in our name]");
     }
     return true;
@@ -766,10 +843,10 @@ void guest_hits_observe_c2s(const uint8_t* packet, size_t size) {
     if (size < 5) return;
     uint16_t op;
     std::memcpy(&op, packet, 2);
-    if (op != kOpDoFrameEventReq) return;
     const uint8_t* p = packet + 5;
     const size_t n = size - 5;
-    if (n < kFrameHead + kTargetEntry || p[0] != 0x04) return;
+    if (g_enabled) log_unsent(op, p, n);
+    if (op != kOpDoFrameEventReq || n < kFrameHead + kTargetEntry || p[0] != 0x04) return;
     const uint32_t own = capture_own_player_key();
     if (!own || u32_at(p + 1) != own) return;
     const uint64_t act = act_of(p + kFrameAccessor);
@@ -798,6 +875,7 @@ void guest_hits_observe_c2s(const uint8_t* packet, size_t size) {
             g_duel_out.emplace_back(now_ms(), static_cast<int32_t>(std::lround(std::min(base, kMaxHitHp) * 1000)));
         }
     }
+    const int32_t basic = basic_base_x10(g_attacks) * 100;  // HP x1000, for an attack neither game knows
     for (uint32_t target : targets) {
         if (!g_enabled || !is_enemy_copy_key(target)) continue;
         // A copy of the other player's enemy: tell them. Our own base for this
@@ -811,9 +889,10 @@ void guest_hits_observe_c2s(const uint8_t* packet, size_t size) {
         const auto k = g_attacks.find(act);
         const bool staggers = k != g_attacks.end() && mostly_staggers(k->second.blows, k->second.staggers);
         ev[12] = static_cast<uint8_t>(p[kFrameAccessor] | (staggers ? kGuestStaggers : 0));
-        std::memcpy(ev.data() + 13, &base, 4);
+        std::memcpy(ev.data() + kGuestHitBase, &base, 4);
+        std::memcpy(ev.data() + kGuestHitBasic, &basic, 4);
         if (g_out.size() < 64) g_out.push_back({proto::EventKind::GuestHit, std::move(ev)});
-        if (g_sent_log++ < 50) {
+        if (g_sent_log++ < 300) {
             log::info("Piece 4: we hit the copy 0x{:08X} (attack {}, our base {})", target, act_text(act),
                       base ? std::format("{:.1f} hp", base / 1000.0) : std::string("not learnt"));
         }
@@ -904,8 +983,9 @@ void apply_hit(const proto::GameEvent& ev) {
     const uint32_t copy = u32_at(e), hash = u32_at(e + 4), frame = u32_at(e + 8);
     const uint8_t type = e[12] & 0x7F;
     const bool their_staggers = (e[12] & kGuestStaggers) != 0;  // their game knows, ours may not yet
-    int32_t their_base = 0;
-    std::memcpy(&their_base, e + 13, 4);
+    int32_t their_base = 0, their_basic = 0;
+    std::memcpy(&their_base, e + kGuestHitBase, 4);
+    std::memcpy(&their_basic, e + kGuestHitBasic, 4);
     // Arrows (type 1) come as ProjectileInfo key + a << 8 | b, like act_of().
     const uint64_t act = act_key(hash, frame);
     const uint32_t enemy = enemy_original_of(copy);
@@ -982,14 +1062,14 @@ void apply_hit(const proto::GameEvent& ev) {
         std::erase_if(g_last_act, [&](const auto& h) { return !g_last_hit.count(h.first); });
     }
 
-    // How much: their base for this attack (their gear) if they know it,
-    // else ours (learnt, then measured seeds, then the median), times this
-    // enemy's defence. Attacks whose result is always "no damage" do none.
-    double base = 0, factor = 1;
+    // How much: their base for this attack (their gear) if they know it, else
+    // ours (learnt, then measured seeds), else their basic attack's (guest_base),
+    // times this enemy's defence. Attacks whose result is always "no damage" do none.
+    GuestBase base{};
+    double factor = 1;
     bool no_damage = false;
     Bytes ata, aar, buff;
     uint64_t server_ms = 0;
-    const char* source = "theirs";
     {
         std::lock_guard lock(g_mutex);
         factor = factor_locked(variant);
@@ -1025,18 +1105,10 @@ void apply_hit(const proto::GameEvent& ev) {
             }
         }
         if (g_server_ms) server_ms = g_server_ms + (now_ms() - g_server_ms_at);
-        if (their_base > 0) {
-            base = std::min(their_base / 1000.0, kMaxHitHp);
-        } else if (const double ours = learnt_base_locked(act); ours > 0) {
-            base = ours, source = "ours";
-        } else if (const double seed = seed_base(act); seed > 0) {
-            base = seed, source = "measured";
-        } else {
-            base = kDefaultBase, source = "default";
-        }
+        base = guest_base(their_base, learnt_base_locked(act), seed_base(act), their_basic, kMaxHitHp, kDefaultBase);
     }
     int32_t damage = coop_scaling::guest_damage(
-        no_damage ? 0 : std::max(1, static_cast<int32_t>(std::lround(std::min(base * factor, kMaxHitHp)))),
+        no_damage ? 0 : std::max(1, static_cast<int32_t>(std::lround(std::min(base.hp * factor, kMaxHitHp)))),
         g_hp_scale);
     {
         std::lock_guard lock(g_partner_blow_mutex);
@@ -1118,12 +1190,13 @@ void apply_hit(const proto::GameEvent& ev) {
         reaction = " [no reaction learnt yet for that attack: hit an enemy yourself once]";
         ++g_no_reaction;
     }
-    static uint32_t s_boss_log = 0;  // apart: a boss comes long after the first 100 blows
-    if (g_applied++ < 100 || (boss ? s_boss_log++ < 100 : g_no_reaction % 50 == 1 && *reaction)) {
+    static uint32_t s_boss_log = 0;  // apart: a boss comes long after the first 300 blows
+    if (g_applied++ < 300 || (boss ? s_boss_log++ < 100 : g_no_reaction % 50 == 1 && *reaction)) {
         log::info("Piece 4: the other player hit our enemy 0x{:08X} (type {}, hp {}) with {}: {}{}{}", enemy, variant,
                   state.hp >= 0 ? std::format("{:.0f}", state.hp / 1000.0) : std::string("?"), act_text(act),
                   no_damage ? std::string("no damage (that attack never hurts)")
-                            : std::format("-{} hp ({} base {:.1f} x defence {:.3f}){}", damage, source, base, factor,
+                            : std::format("-{} hp ({} base {:.1f} x defence {:.3f}){}", damage, base.source, base.hp,
+                                          factor,
                                           lethal ? ", lethal" : ""),
                   ok ? "" : " (NOT sent)",
                   !copy_here ? " [their copy is not here: no reaction]" : staggered ? " + stagger" : reaction);

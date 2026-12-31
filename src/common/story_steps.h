@@ -252,18 +252,48 @@ struct Stages {
     std::set<uint32_t> finished;  // keys of those that came to their end, until they start again
     std::map<uint32_t, uint32_t> named;  // our game's bosses and other named characters -> the stage each came from
     std::set<uint32_t> boss;             // names of the stages that a boss leads
+    // Named characters whose load has its stage's name at no known place (4090): their loads, to look for the names of
+    // the stages that run when one's AI leads.
+    static constexpr size_t kMaxUnread = 64;
+    std::map<uint32_t, std::vector<uint8_t>> unread;
     uint32_t count = 0;
 
-    // A character of our game loaded; `stage`: the name of its stage if it is a named one, else 0.
-    void loaded(uint32_t actor, uint32_t stage) {
+    // A character of our game loaded; `stage`: the name of its stage if it is a named one, else 0. `load`: of a named
+    // one whose stage cannot be read.
+    void loaded(uint32_t actor, uint32_t stage, std::span<const uint8_t> load = {}) {
+        unread.erase(actor);
+        if (!load.empty()) {
+            if (unread.size() >= kMaxUnread) unread.clear();
+            unread[actor].assign(load.begin(), load.end());
+        }
         if (!stage) return void(named.erase(actor));
         if (named.size() >= kMax) named.clear();
         named[actor] = stage;
     }
     // Its AI is ready for the next boss phase: 118 of the game's 125 boss stages wait for that, and it makes the stage
     // the fight's own. A named guard in the battle of a quest looks the same, but has no phases: that battle is
-    // shared. Returns the stage's name if that is new.
-    std::optional<uint32_t> ai_leads(uint32_t actor) {
+    // shared. Returns the stage's name if that is new. `found_at`: where in its load that name was, if it was looked for.
+    std::optional<uint32_t> ai_leads(uint32_t actor, size_t* found_at = nullptr) {
+        if (const auto u = unread.find(actor); u != unread.end()) {
+            // The one running stage whose name is in the load (32 bits: by chance next to never); two: neither.
+            const std::vector<uint8_t>& load = u->second;
+            uint32_t name = 0;
+            size_t at = 0;
+            bool two = false;
+            for (const Stage& s : all) {
+                uint8_t bytes[4];
+                std::memcpy(bytes, &s.name, 4);
+                const auto hit = s.name ? std::search(load.begin(), load.end(), bytes, bytes + 4) : load.end();
+                if (hit == load.end()) continue;
+                two |= name && name != s.name;
+                name = s.name, at = static_cast<size_t>(hit - load.begin());
+            }
+            if (name && !two) {
+                named[actor] = name;
+                unread.erase(u);
+                if (found_at) *found_at = at;
+            }
+        }
         const auto it = named.find(actor);
         if (it == named.end() || !boss.insert(it->second).second) return std::nullopt;
         return it->second;

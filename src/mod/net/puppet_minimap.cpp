@@ -44,6 +44,11 @@ std::atomic<uint64_t> g_enemy_calls{0}, g_enemy_given{0};
 std::atomic<uint32_t> g_npc_icons[8] = {};
 std::atomic<uint32_t> g_copy_answer{0xFFFFFFFF};
 
+std::atomic<uint64_t> g_peaceful[0x10000 / 64] = {};  // a bit for each copy key, by its low 16 bits
+bool is_peaceful(uint32_t copy) {
+    return g_peaceful[(copy & 0xFFFF) / 64].load(std::memory_order_relaxed) >> (copy & 63) & 1;
+}
+
 bool is_enemy_copy(uint32_t key) { return (key & 0xFFFF0000u) == 0xB01F0000u && (key & 0xFFFFu) != 0; }
 
 // An enemy copy's state, read without the game's minimap policy
@@ -187,7 +192,7 @@ void __fastcall minimap_icon(void* comp, uint16_t* icon, uint16_t* sub, uint8_t*
     const uint32_t actor = actor_key_of(comp);
     if (actor != kPuppetPlayer && (actor >> 28) == 0xB) {
         const int enemy = g_enemy_offset.load(std::memory_order_relaxed);
-        if (is_enemy_copy(actor) && enemy > 0) {
+        if (is_enemy_copy(actor) && enemy > 0 && !is_peaceful(actor)) {
             g_enemy_calls.fetch_add(1, std::memory_order_relaxed);
             // A live, loaded, shown copy: our icon, answered BEFORE the
             // original (which would also queue HideFlagMinimapActor for it).
@@ -314,6 +319,13 @@ void puppet_minimap_set_enemy_offset(int table_offset) {
                   ? std::format("get icon table +0x{:X} (key {}) when the game gives none", table_offset,
                                 icon_from_table(table_offset))
                   : std::string("get what the game gives"));
+}
+
+void puppet_minimap_set_peaceful(uint32_t copy, bool on) {
+    auto& bits = g_peaceful[(copy & 0xFFFF) / 64];
+    const uint64_t bit = uint64_t{1} << (copy & 63);
+    if (on) bits.fetch_or(bit, std::memory_order_relaxed);
+    else bits.fetch_and(~bit, std::memory_order_relaxed);
 }
 
 void puppet_minimap_tick() {

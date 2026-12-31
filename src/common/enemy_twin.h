@@ -23,22 +23,26 @@
 
 namespace cdmp::enemy_twin {
 
-// The message: u32 copy key | u64 spawn identity (enemy_load.h), exactly. Whoever takes it checks the key.
+// The message: u32 copy key | u64 spawn identity (enemy_load.h) | u8 townsperson (people.h), exactly. Whoever takes
+// it checks the key.
 struct Message {
     uint32_t copy = 0;
     uint64_t identity = 0;
+    bool townsperson = false;  // the host copies it as one of its townsfolk: the guest hides its own by those rules
 };
 inline std::vector<uint8_t> encode(const Message& m) {
-    std::vector<uint8_t> b(12);
+    std::vector<uint8_t> b(13);
     std::memcpy(b.data(), &m.copy, 4);
     std::memcpy(b.data() + 4, &m.identity, 8);
+    b[12] = m.townsperson;
     return b;
 }
 inline std::optional<Message> decode(std::span<const uint8_t> b) {
-    if (b.size() != 12) return std::nullopt;
+    if (b.size() != 13 || b[12] > 1) return std::nullopt;
     Message m;
     std::memcpy(&m.copy, b.data(), 4);
     std::memcpy(&m.identity, b.data() + 4, 8);
+    m.townsperson = b[12] == 1;
     switch (enemy_load::identity_kind(m.identity)) {
         case enemy_load::OriginKind::Schedule:
         case enemy_load::OriginKind::Sequence:
@@ -64,6 +68,22 @@ inline std::optional<Spawn> spawn_of(std::span<const uint8_t> load) {
     if (!h || !at || h->type != 3 || !h->faction) return std::nullopt;
     if (enemy_load::is_excluded_variant(h->variant) && boss::stage_of(load)) return std::nullopt;
     return Spawn{enemy_load::spawn_identity(load), h->variant, h->faction, at->pos, enemy_load::from_quest_stage(load)};
+}
+
+// An enemy of our own game, as one that a copy may stand in for. A boss or unique that neither a faction node nor a
+// schedule placed may be the boss of a quest stage, which we cannot tell on 4090 (boss::stage_of): hiding it would
+// leave our quest without its boss. Ours stays, and the host's copy waits instead (boss_share.cpp).
+// A camp member is its camp's business (boss_share.cpp keeps none), so it is matched like the rest.
+// Only for our own loads: a copy's comes without its origin.
+// shortcut: a unique on a road stays too, and each of us fights their own; until a 4090 load's stage can be read.
+inline std::optional<Spawn> own_spawn(std::span<const uint8_t> load) {
+    const auto h = enemy_load::read_head(load);
+    const auto tail = enemy_load::parse_tail(load);
+    if (h && enemy_load::is_excluded_variant(h->variant) && !(tail && tail->parent)) {
+        const auto k = enemy_load::origin(load).kind;
+        if (k != enemy_load::OriginKind::FactionNode && k != enemy_load::OriginKind::Schedule) return std::nullopt;
+    }
+    return spawn_of(load);
 }
 
 // The two may be the same enemy: how far apart their loads put them, in metres. nullopt: they are not.
@@ -228,7 +248,7 @@ public:
         return std::any_of(copies_.begin(), copies_.end(), [](const auto& c) { return c.second.stands(); });
     }
 
-private:
+protected:  // people.h keeps a book of its own for townsfolk
     struct Copy {
         uint64_t identity = 0;       // 0: the host has not told us (an older build never does)
         std::optional<Spawn> spawn;  // set while it is in our client

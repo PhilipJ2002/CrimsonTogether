@@ -1,4 +1,4 @@
-; Crimson Together 0.6.2 - cooperativo (version de prueba) - ANFITRION
+; Crimson Together 0.6.3 - cooperativo (version de prueba) - ANFITRION
 [general]
 ; Tu nombre (lo ve el otro jugador)
 player_name=Jugador
@@ -58,6 +58,11 @@ offset_m=0
 equip=1
 ; Su caballo (monta y cabalga; al bajarse, su personaje se recarga en 1-2 s)
 horse=1
+; La mascota del otro. NUNCA probado en el juego. Para probarlo (guarda antes): show_pet=1 aqui en los dos PCs.
+; Con el launcher manda su interruptor "Your friend's pet" (Co-op settings), no este archivo ni CrimsonTogether.user.ini.
+; The other player's pet. NEVER tried in the game. To try it (save first): show_pet=1 here on both PCs. With the
+; launcher its switch "Your friend's pet" (Co-op settings) decides, not this file or CrimsonTogether.user.ini.
+show_pet=0
 ; Dano "espejo" antiguo (golpes del otro a enemigos de su mundo -> enemigo parecido del tuyo).
 ; Apagado: ahora los enemigos se comparten (ver abajo)
 damage=0
@@ -82,8 +87,8 @@ copy_attack_slots=2
 ; Hora del dia: el anfitrion envia la suya y el invitado la toma (1 = enviar la tuya)
 time_sync=1
 ; ZONA DE ENEMIGOS (fase 5, en pruebas): la decide el INVITADO con su suppress=. Cuando la pide,
-; el anfitrion copia todos sus enemigos de la zona (no solo los que luchan). En el anfitrion esta
-; clave no cambia nada; necesita enemy_auto=1 y [dev] enemy_relay=1
+; el anfitrion copia todos sus enemigos de la zona (no solo los que luchan), y la gente cercana si el
+; invitado activa "Host's villagers" (sin probar). En el anfitrion esta clave no cambia nada; necesita enemy_auto=1 y [dev] enemy_relay=1
 suppress=dry
 
 [voice]

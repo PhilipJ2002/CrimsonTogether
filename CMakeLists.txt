@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 # The version also stands in the first line of kit/*/CrimsonTogether.ini.* (tests/config_tests.cpp compares them).
-project(CrimsonDesertMultiplayer VERSION 0.6.2 LANGUAGES CXX)
+project(CrimsonDesertMultiplayer VERSION 0.6.3 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build with MSVC for x64 (the game is 64-bit Windows only). Use scripts/build.ps1.")

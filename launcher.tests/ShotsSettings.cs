@@ -21,7 +21,7 @@ internal static partial class Shots
         ("ThisPC", _ => { }, s => { s.Lobby(s.Mika); s.Shell.Show(Screen.ThisPC); }),
         ("ThisPCNoLobby", _ => { }, s => s.Shell.Show(Screen.ThisPC)),
         ("Licences", _ => { }, s => s.Shell.Show(Screen.Licences)),
-        ("CoopShared", s => (s.Settings.ShareStory, s.Settings.Host, s.Settings.JoinCode) = (true, false, s.Settings.HostCode), s => { s.Lobby(s.Mika with { ShareStory = true, EnemyHpScale = "1" }); s.Shell.Show(Screen.Coop); }),
+        ("CoopShared", s => (s.Settings.ShareStory, s.Settings.Villagers, s.Settings.ShowPet, s.Settings.Host, s.Settings.JoinCode) = (true, true, true, false, s.Settings.HostCode), s => { s.Lobby(s.Mika with { ShareStory = true, EnemyHpScale = "1" }); s.Shell.Show(Screen.Coop); }),
         ("CoopPlaying", s => s.Settings.ShareStory = true, s =>
         {
             s.Lobby(s.Mika with { ShareStory = false });

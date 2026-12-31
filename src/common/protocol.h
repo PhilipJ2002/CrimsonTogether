@@ -32,7 +32,9 @@ inline constexpr uint32_t kMagic = 0x504D4443;  // bytes "CDMP"
 // peer sends none it could not be told apart from). 11: PlayerHit says how far
 // from its attacker it caught the copy. 12: 0.6.1 finds camps and places copies differently: never mixed with 0.6.0.
 // 13: 0.6.2 sends enemies whole and the guest keeps its own until they are there; both have to do their half.
-inline constexpr uint16_t kVersion = 13;
+// 14: 0.6.3 adds the townsfolk (EnemyZoneMsg::kPeople, RelKind::People); a 0.6.2 host refuses a request for them.
+// Also in 14: GuestHit carries the sender's basic-attack base (21 B).
+inline constexpr uint16_t kVersion = 14;
 // Hello and Welcome start the same in every version from 5 (name, then the
 // rest), so a peer with another version is recognised and reported instead
 // of being ignored in silence.
@@ -78,8 +80,8 @@ enum class EventKind : uint8_t {
                       // unknown) | optional reaction (hit_batch.h)
     GuestHit = 12,    // the sender hit the receiver's enemy through its copy (guest_hits.h):
                       // u32 copy key | u32 action hash | u32 frame | u8 accessor type, 0x80 = it staggers |
-                      // i32 sender's base damage x1000 (0 = unknown); arrows (type 1):
-                      // ProjectileInfo key | a << 8 | b
+                      // i32 sender's base damage x1000 (0 = unknown) | i32 sender's basic-attack
+                      // base x1000 (0 = none); arrows (type 1): ProjectileInfo key | a << 8 | b
     TimeSync = 13,    // the sender's time of day (time_sync.h): u32 seq | u64 raw field time |
                       // u16 time scale | u8 flags
     Voice = 14,       // push-to-talk voice (voice_chat.h, 0.5.73): u8 format | u8 flags | u16 seq |
@@ -134,8 +136,12 @@ enum class RelKind : uint8_t {
     Item = 17,
     // pair_share.h: a rider or tower archer both worlds have.
     Pair = 18,
+    // The townsfolk near the host that have no copy (people.h). Only to a guest that asks (EnemyZoneMsg::kPeople).
+    People = 19,
+    // PetInfo: the sender's pet, after its Spawn ([coop] show_pet). Older builds drop it.
+    Pet = 20,
 };
-inline constexpr uint8_t kMaxRelKind = 18;  // newer kinds are acknowledged and dropped
+inline constexpr uint8_t kMaxRelKind = 20;  // newer kinds are acknowledged and dropped
 
 // In a sender's enemy messages, the receiver itself (the sender's copy of
 // the receiver, 0xA010F001 there; the receiver's own player key is not
@@ -276,6 +282,18 @@ struct SpawnInfo {
 std::vector<uint8_t> encode_spawn(const SpawnInfo& info);
 std::optional<SpawnInfo> decode_spawn(std::span<const uint8_t> bytes);
 
+// The sender's pet: its single ActorLoadDataAck payload, the keys inside it and where it is now. An empty
+// load: the pet is gone.
+struct PetInfo {
+    uint32_t user_key = 0;
+    uint32_t player_key = 0;
+    uint32_t pet_key = 0;
+    Vec3 pos;
+    std::vector<uint8_t> load;
+};
+std::vector<uint8_t> encode_pet(const PetInfo& info);
+std::optional<PetInfo> decode_pet(std::span<const uint8_t> bytes);
+
 // Phase 5 (fase5-suprimir-enemigos-invitado.md §5.6). The guest decides the
 // zone (it is the one that hides its enemies) and asks; the host answers with
 // the same seq whether it relays every zone enemy, and the hostile factions it
@@ -290,6 +308,7 @@ struct EnemyZoneMsg {
         kOn = 1 << 0,       // request: the zone is on; answer: the host relays
         kDryRun = 1 << 1,   // the guest only logs what it would hide (nothing changes)
         kCaution = 1 << 2,  // node and faction events count too ([coop] suppress_node_events)
+        kPeople = 1 << 3,   // request: townsfolk too ([coop] suppress_people=1)
         kAnswer = 1 << 7,   // from the host
     };
     uint8_t flags = 0;
@@ -300,6 +319,7 @@ struct EnemyZoneMsg {
     bool on() const { return (flags & kOn) != 0; }
     bool dry_run() const { return (flags & kDryRun) != 0; }
     bool caution() const { return (flags & kCaution) != 0; }
+    bool people() const { return (flags & kPeople) != 0; }
 };
 std::vector<uint8_t> encode_enemy_zone(const EnemyZoneMsg& msg);
 // nullopt for an unknown flag, a radius outside 50-300 m, a request with

@@ -14,6 +14,10 @@ namespace cdmp::game {
 
 std::optional<uintptr_t> find_actor(uint32_t key);
 
+// The animation clips the actor holds of its own, for the log only: u32 at +0x168 of [[[actor+0x68]+0x40]+0xE8],
+// the list the clip lookup 0xBFE730 searches (read in 1.0.0.4090's exe, never seen live). nullopt if unreadable.
+std::optional<uint32_t> actor_clip_count(uint32_t key);
+
 // World position of the actor's TransformSync (what is drawn), Y up.
 std::optional<proto::Vec3> actor_world_position(uint32_t key);
 // Its facing (TransformSync quaternion x, y, z, w); nullopt unless unit length.

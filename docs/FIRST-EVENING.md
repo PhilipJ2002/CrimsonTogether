@@ -18,7 +18,8 @@ A plan for two friends, with quest sharing on from the start. Allow about 90 min
 3. In the launcher, **This PC and help**, **Open save backups**: both of you need a folder that begins with `before-sharing-`.
 4. Travel to the same place. Do you see each other walk, run and jump?
 5. Fight a small group of enemies near the host. Do both players' blows count? Do the enemies die on both screens? Does the guest get loot from one you both hit?
-6. When one of you goes down, the other stands beside them and holds **E** for 3 seconds. On a controller it is **A** (Xbox) or **cross** (PlayStation); the screen shows the button.
+6. **Only if you want to try the new villagers** (off; before the start the guest turns on **Host's villagers** under **Co-op settings**): stand together in a quiet village and wait a minute. Does the guest see the same people in the same places as the host, nobody twice and nobody missing? Guest: talk to one villager and one merchant. If people cause trouble, switch them off again.
+7. When one of you goes down, the other stands beside them and holds **E** for 3 seconds. On a controller it is **A** (Xbox) or **cross** (PlayStation); the screen shows the button.
 
 ## The first small quest
 
@@ -31,7 +32,7 @@ Both save. Take a short side quest that neither of you has begun.
 
 ## The first boss
 
-Both save. Go in together, at the same point of the quest. Bosses are not properly shared: the guest may see the host's boss next to their own, or instead of it, and it may fall for only one of you. If that happens, the host can press Ctrl+F7 to stop sending enemies, and again after the fight. With quest sharing on, the host's win can still move the guest's quest on, or leave it stuck. Both save before a boss; if the guest's quest jumps, close the game and do not play on in that save. Write down if a quest does not go on for both afterwards.
+Both save. Go in together, at the same point of the quest. Bosses are not properly shared. The guest should check that there is one boss and that it attacks. It may appear twice, be the host's only, or be the guest's own that the host's blows do not show on. If there are two, the host can press Ctrl+F7 to stop sending enemies, and again after the fight. With quest sharing on, the host's win can still move the guest's quest on, or leave it stuck. Both save before a boss; if the guest's quest jumps, close the game and do not play on in that save. Write down if a quest does not go on for both afterwards.
 
 ## Giving an item
 

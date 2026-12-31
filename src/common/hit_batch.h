@@ -48,6 +48,13 @@ inline constexpr size_t kFrameAccessor = 0x1FB;
 inline constexpr size_t kFrameHead = 0x20A;  // no target entry starts before
 inline constexpr size_t kAtaTargetPos = 0x71, kAtaPoint = 0x8B, kAtaAccessor = 0xC3;
 inline constexpr size_t kAtaPush = 0x2D, kAtaAngle = 0x68, kAtaHit2 = 0x7D, kAtaOrigin = 0x97, kAtaRot = 0xA3;
+// The client turns the target to the yaw at kAtaYaw, before the reaction is chosen, when flags & kAtaTurns and
+// the byte at kAtaYawSet (exe+0x573C40, 1.0.0.4090).
+inline constexpr size_t kAtaFlags = 0x08, kAtaYaw = 0x28, kAtaYawSet = 0x2C;
+inline constexpr uint8_t kAtaTurns = 0x10;
+// An f32, likely the knock's strength (only logged), and a second quat: with flags & 4 clear the client knocks along
+// its -Z, not along the push.
+inline constexpr size_t kAtaKnock = 0x41, kAtaRot2 = 0xB3;
 // The finishing hits of the mod.
 // The collision of a captured native kill (105149, t = 495.8); with our player
 // as its owner it takes 7 HP and the death counts as a normal one (live test X2:
@@ -61,6 +68,9 @@ inline constexpr uint32_t kCollisionProjectile = 0xF2EE2678;
 inline constexpr uint32_t kArrowProjectile = 0xF653A168;
 // GuestHit byte 12, beside the accessor type (0..3): the sender's blows with that attack stagger.
 inline constexpr uint8_t kGuestStaggers = 0x80;
+// GuestHit (proto::EventKind): u32 copy | u32 action hash | u32 frame | u8 accessor type, kGuestStaggers |
+// i32 the sender's base for that attack | i32 the base of the sender's basic attack (HP x1000, 0 = none).
+inline constexpr size_t kGuestHitSize = 21, kGuestHitBase = 13, kGuestHitBasic = 17;
 // Stagger is all or nothing per attack (pieza4-capturas.md §2.3: P(AAR) is ~binary).
 inline bool mostly_staggers(uint32_t blows, uint32_t staggers) { return blows >= 2 && staggers * 10 >= blows * 8; }
 inline constexpr size_t kAarSize = 69, kAarDelay = 0x14, kAarInstance = 0x1C, kAarRestriction = 0x2C,
@@ -92,6 +102,72 @@ inline uint64_t act_of(const uint8_t* accessor) {
     if (accessor[0] == 0) return act_key(u32_at(accessor + 2), u32_at(accessor + 8));
     if (accessor[0] == 1) return act_key(u32_at(accessor + 9), u32_at(accessor + 14) << 8 | accessor[18]);
     return act_key(0, accessor[0]);  // names no attack: one key for all of its type
+}
+
+// The head of a whole DoFrameEventReq (p[0] == 4): which attack it is. nullopt: split, or not laid
+// out as we know it. One that names no target is far shorter than those we pass on.
+struct FrameHead {
+    uint64_t act;
+    uint8_t type;
+    uint16_t tag;
+};
+inline std::optional<FrameHead> frame_head(const uint8_t* p, size_t n) {
+    if (n <= kFrameAccessor || p[0] != 4) return std::nullopt;
+    const uint8_t* a = p + kFrameAccessor;
+    const size_t end = kFrameAccessor + accessor_size(a[0]);
+    if (end == kFrameAccessor || n < end + 2) return std::nullopt;
+    FrameHead f{act_of(a), a[0], 0};
+    std::memcpy(&f.tag, p + end, 2);
+    return f;
+}
+
+// The first 4 bytes anywhere in a message that `is` accepts (a key, at any offset); 0 = none.
+template <class Is>
+uint32_t find_u32(const uint8_t* p, size_t n, Is is) {
+    for (size_t at = 0; at + 4 <= n; ++at) {
+        if (const uint32_t v = u32_at(p + at); is(v)) return v;
+    }
+    return 0;
+}
+
+// ---- what an attack costs. Votes: base HP x10 -> clean blows that gave it; the most voted one wins (crits are x2).
+inline int mode_of(const std::map<int, int>& votes) {
+    int best = 0, n = 0;
+    for (const auto& [v, c] : votes) {
+        if (c > n) best = v, n = c;
+    }
+    return best;
+}
+
+// The base (HP x10) of the basic attack of whoever learnt `attacks`: the one most of them have; 0 = none.
+// shortcut: a tie goes to the higher one (the odd bases seen are the weak 1-6 HP); weigh by how often each
+// attack is used if a player's basic attack is ever read wrong.
+template <class Attacks>
+int basic_base_x10(const Attacks& attacks) {
+    std::map<int, int> with;  // base -> attacks that have it
+    for (const auto& [act, a] : attacks) {
+        if (const int base = mode_of(a.base_votes); base > 0) ++with[base];
+    }
+    int basic = 0, most = 0;
+    for (const auto& [base, n] : with) {
+        if (n >= most) basic = base, most = n;
+    }
+    return basic;
+}
+
+// The base (HP) a blow of the other player takes, and where it is from. `theirs` and `their_basic` came
+// off the network (x1000): taken only above 0, and cut at `max_hp`.
+struct GuestBase {
+    double hp;
+    const char* source;
+};
+inline GuestBase guest_base(int32_t theirs, double ours, double measured, int32_t their_basic, double max_hp,
+                            double last_resort) {
+    if (theirs > 0) return {std::min(theirs / 1000.0, max_hp), "theirs"};
+    if (ours > 0) return {ours, "ours"};
+    if (measured > 0) return {measured, "measured"};
+    if (their_basic > 0) return {std::min(their_basic / 1000.0, max_hp), "their basic attack"};
+    return {last_resort, "default"};
 }
 
 // ---- the server's messages about a blow
@@ -223,24 +299,41 @@ inline void place_hit(Bytes& ata, const proto::Vec3& at) {
 
 // Turns an AttackTargetAck into one of a blow from `from` on an enemy at `at`: push, angle,
 // rotation and the attacker's side, the latter relative to the message's own target position.
-// False: nothing written.
+// `turns`: the message's yaw is another blow's and turns with this one; else it stays as it came. False: nothing
+// written.
+// shortcut: the second quat (kAtaRot2) stays as learnt; whose rotation it is has not been checked. The guest's
+// "hit on copy" line prints its yaw.
 inline bool aim(Bytes& ata, const proto::Vec3& from, const proto::Vec3& at,
-                const std::optional<proto::Quat>& target_rot) {
+                const std::optional<proto::Quat>& target_rot, bool turns = true) {
     const float dx = at.x - from.x, dz = at.z - from.z, len = std::hypot(dx, dz);
     if (!is_attack_target(ata.data(), ata.size()) || !(len > 0.05f && len < 100.f) || !std::isfinite(at.y - from.y) ||
         !finite_vec3(ata, kAtaTargetPos)) {
         return false;
     }
+    constexpr float kTurn = 2 * std::numbers::pi_v<float>;
     proto::Vec3 push = vec3_at(ata, kAtaPush);
+    const float h = std::hypot(push.x, push.z);
+    std::optional<float> facing;
+    if (target_rot) facing = yaw_of(*target_rot);
+    // An attack that turns its target turns it with the blow: left as learnt, the enemy faces where THAT blow came
+    // from and is knocked from there.
+    // shortcut: the yaw is taken to follow the blow (AttackInfo+0x7A = 1: the server's atan2 of its direction). One
+    // that turns by a fixed offset from the old facing may come out turned; the guest's "hit on copy" line shows it.
+    if (turns && (ata[kAtaFlags] & kAtaTurns) && ata[kAtaYawSet]) {
+        float yaw;
+        std::memcpy(&yaw, ata.data() + kAtaYaw, sizeof yaw);
+        yaw = h > 0.01f && h < 1000.f && std::isfinite(yaw)
+                  ? std::remainder(yaw + std::atan2(dx, dz) - std::atan2(push.x, push.z), kTurn)
+                  : std::atan2(dx, dz);
+        put(ata, kAtaYaw, yaw);
+        facing = yaw;
+    }
     // shortcut: an attack that pulls will push; read the template's sign if one shows up.
-    if (const float h = std::hypot(push.x, push.z); h < 1000.f) {  // NaN and infinity fail too
+    if (h < 1000.f) {  // NaN and infinity fail too
         push.x = dx / len * h, push.z = dz / len * h;
         put(ata, kAtaPush, push);
     }
-    if (target_rot) {
-        put(ata, kAtaAngle,
-            std::remainder(std::atan2(dx, dz) - yaw_of(*target_rot), 2 * std::numbers::pi_v<float>));
-    }
+    if (facing) put(ata, kAtaAngle, std::remainder(std::atan2(dx, dz) - *facing, kTurn));
     // The game's forward is -Z.
     const float half = std::atan2(-dx, -dz) / 2;
     put(ata, kAtaRot, proto::Quat{0, std::sin(half), 0, std::cos(half)});

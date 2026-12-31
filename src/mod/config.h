@@ -85,6 +85,7 @@ struct Config {
     float coop_offset_m = 0.0f;    // sideways offset of the remote character
     bool coop_horse = true;        // the other player's horse + mount/dismount fixes
     bool coop_horse_wanted = true;   // horse=1 in CrimsonTogether.ini
+    bool coop_show_pet = false;      // a copy of the other player's pet; never tried in the game
     // Works since the copy got its own character number (live test 3).
     bool coop_equip = true;        // relay equipment changes
     bool coop_ride_follow = true;  // rider with no horse copy: no Moves, reloaded at their place every few s
@@ -151,6 +152,7 @@ struct Config {
     // for them; beyond suppress_off_m they come back. [coop] suppress = 0 (off),
     // dry (only logs what it would hide; the default until tested) or 1.
     int coop_suppress = 1;  // 0 off, 1 dry run, 2 on
+    bool coop_suppress_people = false;  // suppress_people: townsfolk near both are the host's too (never tried in the game)
     float coop_suppress_radius_m = 150.0f;
     float coop_suppress_off_m = 250.0f;
     bool coop_suppress_restore = true;        // our natives come back when the zone ends

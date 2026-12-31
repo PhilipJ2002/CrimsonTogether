@@ -41,6 +41,30 @@ void test_enemy_copy_place() {
 
 void test_move_parent() {
     namespace mp = cdmp::move_parent;
+    {   // The sender's filler Move (31-12): on a mount our place stays out of the seat and the horse's place.
+        const float seat[3] = {0.0f, 1.54f, 0.6f}, horse[3] = {-10581.8f, 558.0f, -4303.1f};
+        const float shown[3] = {-10581.3f, 559.6f, -4303.5f}, went[3] = {-10580.3f, 559.6f, -4302.5f};
+        const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        for (const bool riding : {false, true}) {
+            auto v = make_movedata(0, riding ? seat : shown, riding ? horse : shown, riding);
+            std::memcpy(v.data() + mp::kShownPos, shown, 12);
+            CHECK(mp::world_at(v) == (riding ? mp::kShownPos : mp::kWorldPos));
+            CHECK(mp::move_to(v, went, rot));
+            CHECK(std::memcmp(v.data() + mp::kShownPos, went, 12) == 0);
+            float w[3], l[3];
+            std::memcpy(w, v.data() + mp::kWorldPos, 12);
+            std::memcpy(l, v.data() + mp::kLocalPos, 12);
+            if (riding) {  // the seat as it was, the horse 1 m along both ways with us, still on it
+                CHECK(std::memcmp(w, seat, 12) == 0 && mp::has_parent(v, 0));
+                CHECK(std::fabs(l[0] - (horse[0] + 1.0f)) < 0.01f && std::fabs(l[1] - horse[1]) < 0.01f &&
+                      std::fabs(l[2] - (horse[2] + 1.0f)) < 0.01f);
+            } else {
+                CHECK(std::memcmp(w, went, 12) == 0 && std::memcmp(l, went, 12) == 0);
+            }
+        }
+        std::vector<uint8_t> small(mp::kEnd - 1);
+        CHECK(!mp::move_to(small, went, rot));
+    }
     {   // 0.5.78 ride follow exit: no reload when the copy already stands where they got off
         const float off[3] = {-10215.4f, 1820.2f, -4066.6f};
         const float near_[3] = {-10217.0f, 1819.9f, -4069.0f};      // 2.9 m

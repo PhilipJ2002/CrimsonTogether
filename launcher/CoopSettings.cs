@@ -3,8 +3,8 @@ namespace Cdmp.Launcher;
 
 /// <summary>
 /// "Co-op settings": the choices the window offers, what it has to say about them, and how they get into CrimsonTogether.ini on
-/// every Start. The choices themselves are in Settings. CrimsonTogether.user.ini still overrides them, except share_story
-/// (Ini.LauncherOwned).
+/// every Start. The choices themselves are in Settings. CrimsonTogether.user.ini still overrides them, except share_story,
+/// suppress_people and show_pet (Ini.LauncherOwned).
 /// </summary>
 internal static class CoopSettings
 {
@@ -39,6 +39,8 @@ internal static class CoopSettings
         ini = Ini.Set(ini, "coop", "no_menu_pause", s.NoMenuPause ? "1" : "0");
         ini = Ini.Set(ini, "coop", "horse", s.HorseCopy ? "1" : "0");
         ini = Ini.Set(ini, "coop", "share_story", s.ShareStory ? "1" : "0");
+        ini = Ini.Set(ini, "coop", "suppress_people", s.Villagers ? "1" : "0");
+        ini = Ini.Set(ini, "coop", "show_pet", s.ShowPet ? "1" : "0");
         ini = Ini.Set(ini, "coop", "enemy_hp_scale", s.EnemyHpScale);
         return ini;
     }

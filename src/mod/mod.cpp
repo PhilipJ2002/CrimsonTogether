@@ -846,6 +846,7 @@ struct LateInit {
     float coop_offset_m;
     bool coop_horse;
     bool coop_horse_wanted;
+    bool coop_show_pet;
     bool coop_equip;
     bool coop_damage;
     bool combat_tests;
@@ -1286,6 +1287,9 @@ DWORD WINAPI late_init(LPVOID param) {
         // The co-op link sets the puppet offset (it depends on who is connected).
         net::puppet_set_horse_enabled(init->coop_horse);
         if (init->coop_horse) log::info("Co-op: the other player's horse copy is on ([coop] horse=1, test build)");
+        net::puppet_set_pet_enabled(init->coop_show_pet);
+        net::capture_set_pet_enabled(init->coop_show_pet);
+        if (init->coop_show_pet) log::info("Co-op: pet copies are on ([coop] show_pet=1, never tried in the game)");
         net::puppet_set_equip_enabled(init->coop_equip);
         // The mirrored damage and the other player's hits on our enemies'
         // copies would both hurt the same enemy: hits win.
@@ -1304,6 +1308,7 @@ DWORD WINAPI late_init(LPVOID param) {
         } else if (!guarded) {
             log::warn("Enemy copies disabled: their crash guards could not be installed");
         }
+        if (!guarded) net::puppet_set_pet_enabled(false);  // the pet copy needs both, as the enemy copies do
         net::enemy_set_receive_enabled(guarded);
         // Sending OUR enemies (Ctrl+F6 / Ctrl+F7): the host only.
         if (init->enemy_relay && guarded) {
@@ -1420,11 +1425,11 @@ DWORD WINAPI worker(LPVOID) {
                                           : cfg.coop_time_sync == 2 ? "take the other player's"
                                                                     : "off");
         log::info("Config: enemy zone (guest) {} | {:.0f} m on, {:.0f} m off | restore {} state {} | fight wait {} s | "
-                  "node events {} | lab {} ({:.0f} m)",
+                  "node events {} | lab {} ({:.0f} m) | people {}",
                   cfg.coop_suppress == 2 ? "ON" : cfg.coop_suppress == 1 ? "dry run" : "off",
                   cfg.coop_suppress_radius_m, cfg.coop_suppress_off_m, cfg.coop_suppress_restore,
                   cfg.coop_suppress_restore_state, cfg.coop_suppress_wait_fight_s, cfg.coop_suppress_node_events,
-                  cfg.coop_suppress_lab, cfg.coop_suppress_lab_radius_m);
+                  cfg.coop_suppress_lab, cfg.coop_suppress_lab_radius_m, cfg.coop_suppress_people);
         if (in_game && cfg.coop_enabled) {
             net::enemy_set_auto(cfg.coop_enemy_auto && !cfg.coop_suppress_lab);
             net::guest_hits_set_finish_arrow(cfg.coop_finish_arrow);
@@ -1442,6 +1447,7 @@ DWORD WINAPI worker(LPVOID) {
             if (!cfg.net_role_host && cfg.coop_suppress != 0) {
                 net::SuppressSettings s;
                 s.mode = cfg.coop_suppress == 2 ? net::SuppressMode::On : net::SuppressMode::DryRun;
+                s.people = cfg.coop_suppress_people;
                 s.radius_m = cfg.coop_suppress_radius_m;
                 s.off_m = cfg.coop_suppress_off_m;
                 s.restore = cfg.coop_suppress_restore;
@@ -1479,7 +1485,7 @@ DWORD WINAPI worker(LPVOID) {
                                                       in_game && cfg.dev_clone_hotkeys,
                                                       cfg.dev_mirror_delay_ms, cfg.dev_mirror_offset_m,
                                                       in_game && cfg.coop_enabled, cfg.coop_offset_m,
-                                                      cfg.coop_horse, cfg.coop_horse_wanted, cfg.coop_equip, cfg.coop_damage,
+                                                      cfg.coop_horse, cfg.coop_horse_wanted, cfg.coop_show_pet, cfg.coop_equip, cfg.coop_damage,
                                                       in_game && cfg.dev_combat_tests, cfg.sniffer_record,
                                                       dir, cfg.coop_minimap_icon, cfg.dev_minimap_cycle,
                                                       in_game && cfg.dev_aggro_test,

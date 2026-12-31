@@ -20,9 +20,11 @@
 #include "common/enemy_twin.h"
 #include "common/enemy_zone.h"
 #include "common/keys.h"
+#include "common/people.h"
 #include "mod/game/actor_lookup.h"
 #include "mod/game/safe_memory.h"
 #include "mod/log.h"
+#include "mod/net/boss_share.h"
 #include "mod/net/enemy_relay.h"
 #include "mod/net/local_capture.h"
 #include "mod/net/remote_puppet.h"
@@ -56,6 +58,13 @@ constexpr uint16_t kOpChangeBattleStateReq = 2784;    // u32 actor | u8 state
 // 04 | u32 NPC | u16: the NPC is about to get its weapon (a type-7 gimmick
 // whose load names it; pendiente-3g §1.5).
 constexpr uint16_t kOpOnDemandEquipDockingGimmickSpawnReq = 2512;
+// We talk to somebody (trade, a quest's line): the step before it and the step itself (u32 who | u32 with whom), and the
+// dialogue (u32 with whom).
+constexpr uint16_t kOpInteractionPreemptionStepReq = 2877, kOpInteractionDoStepReq = 3134, kOpSetQuestDialogReq = 2535;
+constexpr uint64_t kTalkMs = 60000;  // our own townsperson stays that long after the last word
+// A scene begins: 92 B with its u64 stage id at +9, then its cast's actor keys among 11 B entries. And its end.
+constexpr uint16_t kOpPrepareSequencerAck = 2379, kOpDeleteSequencerAck = 3096;
+constexpr size_t kSceneHead = 92;
 
 constexpr uint8_t kReasonFar = 25;          // the server's own "far away"
 constexpr uint8_t kReasonLoadScreen = 19;   // everything goes
@@ -117,6 +126,7 @@ struct Held {
     uint32_t parent = 0;
     bool zone = false;   // a zone enemy (its own verdict, or its camp leader's)
     std::optional<enemy_twin::Spawn> spawn;
+    std::optional<enemy_twin::Spawn> person;  // a townsperson (people.h), with suppress_people=1
     bool swept = false;  // was in the client: given back where it last stood
     std::optional<proto::Vec3> pos;
     std::optional<proto::Quat> rot;
@@ -136,6 +146,7 @@ struct Native {
     bool zone = false;
     std::optional<enemy_twin::Spawn> spawn;
     std::vector<uint32_t> children;
+    std::optional<enemy_twin::Spawn> person;  // as Held's
 };
 std::map<uint32_t, Native> g_natives;
 std::map<uint32_t, uint64_t> g_fought;         // native -> last time it fought us
@@ -153,6 +164,12 @@ std::deque<std::string> g_logs;                // lines from the game's thread, 
 uint64_t g_seq = 0;
 SpawnBreaker g_breaker;
 enemy_twin::TwinBook g_twins;      // the host's copies here and which native each stands in for
+people::Book g_people;             // the same for the townsfolk
+std::set<uint32_t> g_person_copies;          // copies that are townsfolk
+people::List g_list;                         // the host's: whom it has no copy of
+std::map<uint32_t, uint64_t> g_alone;        // townsfolk of ours the host has nobody like -> since when (co-op thread)
+std::map<uint32_t, uint64_t> g_talk;  // townsfolk of ours we talk to -> until when they stay
+std::map<uint32_t, uint64_t> g_cast;  // natives in a scene of ours -> its stage id
 uint64_t g_drop_lines = 0;
 struct Counters {
     uint64_t dropped = 0, would_drop = 0, swept = 0, would_sweep = 0, deferred = 0, restored = 0, restore_failed = 0,
@@ -166,6 +183,7 @@ std::atomic<bool> g_dropping{false};  // the zone is on: drop new zone loads
 std::atomic<bool> g_dry{true};        // log only (also forced through cdmp_peer)
 std::atomic<size_t> g_held_count{0};
 std::atomic<bool> g_any_twin{false};  // a copy is here whose native may have to be hidden
+std::atomic<bool> g_any_person{false};  // the same, a townsperson's
 std::atomic<float> g_center_x{0}, g_center_z{0}, g_radius{150};
 // What the host relays (its answer's radius: less than ours when more enemies
 // than it copies are in the zone): only those are hidden. 0 = ours.
@@ -231,6 +249,31 @@ bool twin_hides_locked(uint32_t key, const std::optional<enemy_twin::Spawn>& spa
     return spawn && twins_act() && !enemy_twin::ours_stays(*spawn, story_shared()) && g_twins.hides(key, now);
 }
 
+// The townsperson of ours this load is, with suppress_people=1. One of a group never (people::alone).
+std::optional<enemy_twin::Spawn> person_of(std::span<const uint8_t> load) {
+    if (!g_set.people || !people::alone(load)) return std::nullopt;
+    return people::spawn_of(load);
+}
+bool stays_locked(uint32_t key, const enemy_twin::Spawn& person, uint64_t now) {
+    if (enemy_twin::ours_stays(person, story_shared())) return true;
+    if (const auto t = g_talk.find(key); t != g_talk.end() && now < t->second) return true;
+    return g_cast.count(key) && boss_cutscene();
+}
+// A townsperson of ours is hidden because its copy stands here. Caller holds the lock.
+bool person_hides_locked(uint32_t key, const std::optional<enemy_twin::Spawn>& person, uint64_t now) {
+    return person && twins_act() && !stays_locked(key, *person, now) && g_people.hides(key, now);
+}
+// A townsperson of ours that the host does not have, as far as its list says. One a scene placed stays. Lock held.
+// shortcut: a quest's person placed by a schedule reads like any townsman's day, so it goes too if the host's world
+// lacks it, and a copy that dies keeps it gone; suppress_people stays off until the two can be told apart.
+bool left_over_locked(uint32_t key, const std::optional<enemy_twin::Spawn>& person, uint64_t now) {
+    return person && g_set.people && !g_set.lab && g_dropping && !g_dry && !g_broken && !person->stage &&
+           !stays_locked(key, *person, now) && !g_people.stands_for(key) && !g_people.expects(*person) &&
+           std::none_of(g_list.apart.begin(), g_list.apart.end(), [&](const enemy_twin::Spawn& theirs) {
+               return enemy_twin::same(theirs, *person) || people::kin(theirs, *person);
+           });
+}
+
 void queue_log(std::string line) {
     if (g_logs.size() < 256) g_logs.push_back(std::move(line));
 }
@@ -280,7 +323,9 @@ bool decide(Bytes load, bool dry) {
     float d = 0;
     bool zone = false, twin = false;
     const uint64_t now = now_ms();
-    const auto spawn = enemy_twin::spawn_of(load);
+    const auto spawn = enemy_twin::own_spawn(load);
+    const auto person = person_of(load);
+    bool by_person = false;
     if (!member) {
         if (head->type != 3) return false;
         zone = enemy_load::zone_check(load, rules_locked()).verdict == Verdict::Yes;
@@ -290,10 +335,16 @@ bool decide(Bytes load, bool dry) {
         if (!g_dropping || !zone || d > hide_radius() || !zone_hides_locked(spawn, now)) {
             // The host's copy of it is already here (not a member whose leader is in the client: the sweep takes
             // the whole camp).
-            if (parent || !spawn || enemy_twin::ours_stays(*spawn, story_shared()) || !twins_act()) return false;
-            g_twins.match({{head->key, *spawn}});
-            twin = twin_hides_locked(head->key, spawn, now);
-            if (!twin) return false;
+            if (person && twins_act()) {
+                g_people.match({{head->key, *person}});
+                twin = by_person = person_hides_locked(head->key, person, now);
+            }
+            if (!twin) {
+                if (parent || !spawn || enemy_twin::ours_stays(*spawn, story_shared()) || !twins_act()) return false;
+                g_twins.match({{head->key, *spawn}});
+                twin = twin_hides_locked(head->key, spawn, now);
+                if (!twin) return false;
+            }
         }
     } else if (const auto leader = g_held.find(parent); leader != g_held.end()) {
         zone = leader->second.zone;
@@ -303,7 +354,7 @@ bool decide(Bytes load, bool dry) {
     const bool beside = std::any_of(g_held.begin(), g_held.end(), [&](const auto& h) {
         return h.second.spawn && h.second.spawn->identity == identity;
     });
-    if (!member && g_breaker.note(identity, now, beside)) {
+    if (!member && !by_person && g_breaker.note(identity, now, beside)) {
         // A spawner that keeps sending what it does not see: stop (co-op thread).
         g_breaker_tripped = kRespawns;
         g_dropping = false;
@@ -330,6 +381,7 @@ bool decide(Bytes load, bool dry) {
     h.parent = parent;
     h.zone = zone;
     h.spawn = spawn;
+    h.person = person;
     h.since_ms = now;
     h.load = std::move(load);
     g_held[head->key] = std::move(h);
@@ -405,6 +457,7 @@ struct Group {
 };
 std::deque<Group> g_restore;
 RateLimit g_restore_rate{10.0, 10.0};
+RateLimit g_people_restore_rate{3.0, 2.0};  // townsfolk: as slowly as copies load
 struct LoginCheck {
     Group group;
     std::string name;
@@ -475,9 +528,18 @@ void plan_give_back(uint64_t now) {
             }
             hide = away || !at || distance_to_center(*at) <= keep_m;
         }
-        for (uint32_t k : g.keys) hide = hide || twin_hides_locked(k, g_held.at(k).spawn, now);
+        for (uint32_t k : g.keys) {
+            hide = hide || twin_hides_locked(k, g_held.at(k).spawn, now) || person_hides_locked(k, g_held.at(k).person, now);
+        }
+        // One the host does not have stays hidden while it is near the host.
+        if (!hide && zone && left_over_locked(g.leader, leader.person, now)) {
+            const auto at = leader.pos ? leader.pos : std::optional(leader.person->place);
+            hide = away || distance_to_center(*at) <= people::kDropM;
+        }
         if (!hide) g_restore.push_back(std::move(g));
     }
+    // Townsfolk last: their slower turn must not hold an enemy back.
+    std::stable_partition(g_restore.begin(), g_restore.end(), [](const Group& g) { return !g_held.at(g.leader).person; });
 }
 
 void forget_held(const char* why) {
@@ -485,10 +547,12 @@ void forget_held(const char* why) {
     {
         Lock lock;
         n = g_held.size();
-        for (const auto& [k, h] : g_held) g_twins.ours_gone(k);
+        for (const auto& [k, h] : g_held) g_twins.ours_gone(k), g_people.ours_gone(k);
         g_held.clear();
         g_first_spawn.clear();
         g_ours_back.clear();
+        g_talk.clear();
+        g_cast.clear();
         g_held_count = 0;
     }
     g_restore.clear();
@@ -516,7 +580,8 @@ proto::EnemyZoneMsg request(bool on) {
     proto::EnemyZoneMsg m;
     m.flags = static_cast<uint8_t>((on ? proto::EnemyZoneMsg::kOn : 0) |
                                    (g_dry ? proto::EnemyZoneMsg::kDryRun : 0) |
-                                   (g_caution ? proto::EnemyZoneMsg::kCaution : 0));
+                                   (g_caution ? proto::EnemyZoneMsg::kCaution : 0) |
+                                   (g_set.people ? proto::EnemyZoneMsg::kPeople : 0));
     m.seq = g_zone.seq();
     m.radius_m = g_radius;
     return m;
@@ -542,6 +607,10 @@ std::optional<proto::EnemyZoneMsg> apply(const EnemyZoneMachine::Step& st) {
     if (st.turned_on) {
         g_deferred_told.clear();
         g_would_sweep.clear();
+        {
+            Lock lock;
+            g_people.together(true);
+        }
         g_dropping = true;
         g_last_sweep = 0;
         log::info("Suppress: zone ON ({} {:.0f} m away, {} natives to hide){}", lab ? "lab centre" : "host",
@@ -554,6 +623,9 @@ std::optional<proto::EnemyZoneMsg> apply(const EnemyZoneMachine::Step& st) {
             Lock lock;
             g_dry_held.clear();
             g_ours_back.clear();  // the next zone brings new copies
+            g_people.together(false);
+            g_talk.clear();
+            g_list = {};
         }
         // The host's copies go here and now; the host removes its own on EnemyZone{off}.
         if (!g_dry && !lab) enemy_drop_copies_here();
@@ -603,6 +675,7 @@ void sweep(uint64_t now) {
         uint32_t parent;
         bool zone, twin, back;  // back: the zone does not hide it (g_ours_back, or no copy of its camp is here yet)
         std::vector<uint32_t> children;
+        bool left = false;  // a townsperson the host does not have
     };
     std::map<uint32_t, Info> natives;  // the living ones
     std::map<uint32_t, uint64_t> fought, arming;
@@ -610,12 +683,18 @@ void sweep(uint64_t now) {
     std::map<uint32_t, std::vector<uint32_t>> weapons;  // native -> its weapon gimmicks
     std::map<uint32_t, std::pair<uint8_t, uint64_t>> battle;
     std::set<uint32_t> dead;
+    std::vector<uint32_t> copies;  // townsfolk copies standing here
+    bool complete = false;
     {
         Lock lock;
+        copies = g_people.standing();
+        complete = g_list.complete;
         for (const auto& [k, n] : g_natives) {
             if (g_dead.count(k)) continue;
-            natives[k] = {n.parent, n.zone, twin_hides_locked(k, n.spawn, now),
+            natives[k] = {n.parent, n.zone,
+                          twin_hides_locked(k, n.spawn, now) || person_hides_locked(k, n.person, now),
                           g_ours_back.count(k) != 0 || !zone_hides_locked(n.spawn, now), n.children};
+            natives[k].left = left_over_locked(k, n.person, now);
         }
         fought = g_fought;
         arming = g_arming;
@@ -641,12 +720,30 @@ void sweep(uint64_t now) {
         if (k != root) g.push_back(k);
     }
     const float radius = hide_radius();
+    std::vector<proto::Vec3> copies_at;
+    for (uint32_t c : copies) {
+        if (const auto at = game::actor_world_position(c)) copies_at.push_back(*at);
+    }
+    std::erase_if(g_alone, [&](const auto& a) {
+        const auto n = natives.find(a.first);
+        return n == natives.end() || !n->second.left;
+    });
     for (const auto& [leader, group] : groups) {
         const Info& info = natives.at(leader);
         const bool twin = std::any_of(group.begin(), group.end(), [&](uint32_t k) { return natives.at(k).twin; });
-        if (!twin && (!g_zone.on() || !info.zone || info.back)) continue;
+        const bool left = !twin && info.left && group.size() == 1;
+        if (!twin && !left && (!g_zone.on() || !info.zone || info.back)) continue;
         const auto pos = game::actor_world_position(leader);
-        if (!pos || (!twin && distance_to_center(*pos) > radius)) continue;
+        if (!pos || (!twin && distance_to_center(*pos) > (left ? people::kNearM : radius))) {
+            if (left) g_alone.erase(leader);
+            continue;
+        }
+        if (left) {
+            const uint64_t since = g_alone.try_emplace(leader, now).first->second;
+            float beside = people::kBesideM + 1;
+            for (const auto& c : copies_at) beside = std::min(beside, enemy_load::flat_distance(c, *pos));
+            if (!complete || !people::left_over_goes(now - since, beside)) continue;
+        }
         // Members the leader names that are in the client but not known here
         // (no load to give back): the whole group stays.
         const char* why = nullptr;
@@ -658,10 +755,8 @@ void sweep(uint64_t now) {
             const auto a = arming.find(k);
             if (!game::find_actor(k)) why = "not all of it is loaded";
             else if (a != arming.end() && now - a->second < (twin ? kTwinArmingMs : kArmingMs)) why = "taking a weapon";
-            else if (twin) {
-                // In a fight too: the host's copy of it is there, and we would fight two. But not out of our hands.
-                if (enemy_held_by_us(k)) why = "in your hands";
-            }
+            else if ((twin || left) && enemy_held_by_us(k)) why = "in your hands";  // never out of our hands
+            else if (twin) continue;  // in a fight too: the host's copy of it is there, and we would fight two
             else if (auto f = fought.find(k); f != fought.end() && now - f->second < kFightMs) why = "fighting you";
             else if (auto w = armed.find(k); w != armed.end() && fighting_or_fresh(k, now, battle, w->second)) {
                 why = "holding a weapon in a fight";
@@ -705,6 +800,7 @@ void sweep(uint64_t now) {
                 h.parent = n.parent;
                 h.zone = info.zone;
                 h.spawn = n.spawn;
+                h.person = n.person;
                 h.swept = true;
                 h.pos = pr.first;
                 h.rot = pr.second;
@@ -735,7 +831,7 @@ void sweep(uint64_t now) {
         }
         log::info("Suppress: removed group 0x{:08X} ({} natives{}, \"{}\", {:.0f} m from the host){}", leader,
                   group.size(), gimmicks.empty() ? std::string() : std::format(" and their {} weapons", gimmicks.size()),
-                  name, d, twin ? ": the host's copy of it is here" : "");
+                  name, d, twin ? ": the host's copy of it is here" : left ? ": only in your world" : "");
     }
 }
 
@@ -743,7 +839,13 @@ void sweep(uint64_t now) {
 void restore_tick(uint64_t now, bool in_world) {
     if (g_restore.empty() || !in_world) return;
     Group& g = g_restore.front();
-    if (!g_restore_rate.take(now, static_cast<double>(g.keys.size()))) return;
+    bool person = false;
+    {
+        Lock lock;
+        const auto h = g_held.find(g.leader);
+        person = h != g_held.end() && h->second.person;
+    }
+    if (!(person ? g_people_restore_rate : g_restore_rate).take(now, static_cast<double>(g.keys.size()))) return;
     std::vector<std::pair<uint16_t, Bytes>> packets;
     std::string name;
     uint64_t oldest = now;
@@ -779,7 +881,7 @@ void restore_tick(uint64_t now, bool in_world) {
             oldest = std::min(oldest, h.since_ms);
             if (h.swept && h.pos) {
                 place(h.load, *h.pos, h.rot);
-                if (h.spawn && g_first_spawn.size() < kMaxSmallSet) g_first_spawn[k] = *h.spawn;
+                if ((h.spawn || h.person) && g_first_spawn.size() < kMaxSmallSet) g_first_spawn[k] = h.spawn ? *h.spawn : *h.person;
             }
             packets.emplace_back(kOpActorLoadDataAck, std::move(h.load));
             if (g_set.restore_state) {
@@ -873,6 +975,7 @@ void drain_server_removals() {
     for (const auto& [k, died] : keys) {
         if (died) g_twins.ours_died(k);  // first, so that ours_gone() does not take it for a removal
         g_twins.ours_gone(k);
+        g_people.ours_gone(k);
         g_first_spawn.erase(k);
         if (g_held.erase(k)) {
             if (g_count.server_removed++ < 20) {
@@ -901,6 +1004,19 @@ std::vector<std::pair<uint32_t, enemy_twin::Spawn>> ours_locked(bool failed) {
 // Which native each copy stands in for. Caller holds the lock.
 void match_twins_locked(bool failed = false) { g_twins.match(ours_locked(failed)); }
 
+// Which townsperson of ours each of the host's stands in for. Caller holds the lock.
+void match_people_locked() {
+    std::vector<std::pair<uint32_t, enemy_twin::Spawn>> ours;
+    const auto add = [&, now = now_ms()](const auto& all) {
+        for (const auto& [k, n] : all) {
+            if (n.person && !g_dead.count(k) && !stays_locked(k, *n.person, now)) ours.emplace_back(k, *n.person);
+        }
+    };
+    add(g_held);
+    add(g_natives);
+    g_people.match(ours);
+}
+
 void pair_twins(uint64_t now) {
     Lock lock;
     for (uint32_t k : g_twins.expire(now)) {
@@ -913,6 +1029,9 @@ void pair_twins(uint64_t now) {
     }
     g_any_twin = twins_act() && g_twins.any();
     if (g_any_twin) match_twins_locked();
+    g_people.expire(now);
+    g_any_person = twins_act() && g_people.any();
+    if (g_any_person) match_people_locked();
     // The host's copy came after all: the zone hides ours again, or it would reappear after that copy's death.
     std::erase_if(g_ours_back, [&](uint32_t k) { return g_twins.hides(k, now); });
     if (!g_twins.any_failed()) return;
@@ -1022,7 +1141,10 @@ bool suppress_filter_s2c(const uint8_t* packet, uint16_t size) {
     if (op != kOpActorLoadDataAck || g_broken) return false;
     const bool dry = g_dry.load(std::memory_order_relaxed);
     const bool held = g_held_count.load(std::memory_order_relaxed) > 0;
-    if (!g_dropping.load(std::memory_order_relaxed) && !held && !g_any_twin.load(std::memory_order_relaxed)) return false;
+    if (!g_dropping.load(std::memory_order_relaxed) && !held && !g_any_twin.load(std::memory_order_relaxed) &&
+        !g_any_person.load(std::memory_order_relaxed)) {
+        return false;
+    }
     const size_t n = size - 5u;
     if (n < 0x40 || n > kMaxLoad || !guarded_copy(head + 5, packet + 5, 11)) return false;
     // u16 len | u8 type | u32 key | u32 owner: one NPC record of the game's world.
@@ -1087,10 +1209,11 @@ void suppress_observe_s2c(const uint8_t* packet, size_t size) {
             }
             const auto check =
                 head->type == 3 ? enemy_load::zone_check(load, {g_caution.load(), learnt}) : enemy_load::Check{};
-            Native nat{0, false, {}, parent, check.verdict == Verdict::Yes, enemy_twin::spawn_of(load),
+            Native nat{0, false, {}, parent, check.verdict == Verdict::Yes, enemy_twin::own_spawn(load),
                        tail ? tail->children : std::vector<uint32_t>{}};
             nat.passer_by = !nat.zone && !parent && nat.children.empty();
-            if (nat.passer_by && !nat.spawn) return;  // a civilian, an animal: never hidden
+            nat.person = person_of(load);
+            if (nat.passer_by && !nat.spawn && !nat.person) return;  // a civilian, an animal: never hidden
             nat.load.assign(p, p + n);
             Lock lock;
             if (g_held.count(head->key)) return;  // dropped: the game never saw it
@@ -1098,7 +1221,11 @@ void suppress_observe_s2c(const uint8_t* packet, size_t size) {
                 const auto leader = g_natives.find(parent);
                 nat.zone = leader != g_natives.end() && leader->second.zone;
             }
-            if (const auto first = g_first_spawn.find(head->key); first != g_first_spawn.end()) nat.spawn = first->second;
+            if (const auto first = g_first_spawn.find(head->key); first != g_first_spawn.end()) {
+                if (!nat.person || nat.spawn) nat.spawn = first->second;
+                // Given back where it stood: it is still the one of its first place (and no quest's by that).
+                if (nat.person) nat.person->identity = first->second.identity, nat.person->place = first->second.place;
+            }
             g_natives.erase(head->key);
             if (!enemy_twin::make_room(g_natives, kMaxNatives, nat.passer_by)) return;
             nat.seq = ++g_seq;
@@ -1143,6 +1270,25 @@ void suppress_observe_s2c(const uint8_t* packet, size_t size) {
             if (target == own && g_natives.count(attacker)) g_fought[attacker] = now;
             return;
         }
+        case kOpPrepareSequencerAck: {
+            if (!g_set.people || n < kSceneHead) return;
+            uint64_t stage;
+            std::memcpy(&stage, p + 9, sizeof stage);
+            Lock lock;
+            for (size_t i = kSceneHead; i + 4 <= n && g_cast.size() < kMaxSmallSet; ++i) {
+                const uint32_t k = u32_at(p + i);
+                if (g_held.count(k) || g_natives.count(k)) g_cast[k] = stage;
+            }
+            return;
+        }
+        case kOpDeleteSequencerAck: {
+            if (!g_set.people || n < 12) return;
+            uint64_t stage;
+            std::memcpy(&stage, p + 4, sizeof stage);
+            Lock lock;
+            std::erase_if(g_cast, [&](const auto& c) { return c.second == stage; });
+            return;
+        }
         case kOpUpdateFactionRelationDataAck: {
             static uint64_t told = 0;
             if (told++ < 20 || told % 100 == 0) {
@@ -1177,6 +1323,21 @@ void suppress_observe_s2c(const uint8_t* packet, size_t size) {
     }
 }
 
+namespace {
+// We talk to somebody, and only our own server can answer us. To the host's copy of a townsperson: our own comes back
+// instead of it until kTalkMs after the last word.
+void talk_to(uint32_t who, uint64_t now) {
+    Lock lock;
+    if (const uint32_t ours = g_people.ours_of(who); ours && !g_people.dead(who) && g_held.count(ours)) {
+        queue_log(std::format("Suppress: you talk to the host's copy 0x{:08X}: your own 0x{:08X} comes back for it", who, ours));
+        who = ours;
+    } else if (const auto n = g_natives.find(who); !g_talk.count(who) && (n == g_natives.end() || !n->second.person)) {
+        return;  // not a townsperson of ours either: it must not go while we talk
+    }
+    if (g_talk.size() < kMaxSmallSet) g_talk[who] = now + kTalkMs;
+}
+}  // namespace
+
 void suppress_observe_c2s(const uint8_t* packet, size_t size) {
     if (g_mode.load(std::memory_order_relaxed) == SuppressMode::Off || size < 5 + 5) return;
     uint16_t op;
@@ -1206,6 +1367,10 @@ void suppress_observe_c2s(const uint8_t* packet, size_t size) {
         if (!at_us) return;
         Lock lock;
         if (g_natives.count(u32_at(p + 1))) g_fought[u32_at(p + 1)] = now;
+    } else if ((op == kOpInteractionPreemptionStepReq || op == kOpInteractionDoStepReq) && n >= 8) {
+        if (g_set.people && own && u32_at(p) == own) talk_to(u32_at(p + 4), now);
+    } else if (op == kOpSetQuestDialogReq && n >= 4) {
+        if (g_set.people) talk_to(u32_at(p), now);
     } else if (op == kOpOnDemandEquipDockingGimmickSpawnReq && n >= 5 && p[0] == 0x04) {
         Lock lock;
         if (g_natives.count(u32_at(p + 1)) && g_arming.size() < kMaxSmallSet) g_arming[u32_at(p + 1)] = now;
@@ -1293,8 +1458,10 @@ std::optional<proto::EnemyZoneMsg> suppress_tick(const ZoneInput& in) {
     }
     if (now - g_last_sweep >= kSweepEveryMs) {
         g_last_sweep = now;
+        // Paused (a menu) or loading: the host's people do not appear meanwhile, so nobody here gets older.
+        if (puppet_local_paused() || sniffer_world_loading()) g_alone.clear();
         pair_twins(now);
-        if (!g_broken && (g_zone.on() || g_any_twin)) sweep(now);
+        if (!g_broken && (g_zone.on() || g_any_twin || g_any_person)) sweep(now);
         plan_give_back(now);
         if (!g_set.restore && !g_restore.empty()) forget_held("[coop] suppress_restore=0");
     }
@@ -1368,14 +1535,55 @@ bool suppress_is_hidden(uint32_t key) {
     return held;
 }
 
-void suppress_copy_told(uint32_t copy, uint64_t identity) {
+void suppress_copy_told(uint32_t copy, uint64_t identity, bool townsperson) {
     if (g_mode.load() == SuppressMode::Off) return;
     Lock lock;
+    g_people.forget(copy);
+    g_person_copies.erase(copy);
+    if (townsperson && g_set.people) g_person_copies.insert(copy);  // only the host says who is one
     g_twins.told(copy, identity);
     g_any_twin = twins_act() && g_twins.any();
 }
 
+void suppress_copy_coming(uint32_t copy, std::span<const uint8_t> load) {
+    if (g_mode.load() == SuppressMode::Off || !g_set.people) return;
+    const auto person = people::spawn_of(load);
+    Lock lock;
+    if (!g_person_copies.count(copy)) return;  // an enemy, a town guard that fights us too: the enemy rules
+    if (!person) {
+        g_person_copies.erase(copy);
+        return;
+    }
+    const uint64_t identity = g_twins.identity_of(copy);  // told just before: it moves to the townsfolk's book
+    g_twins.gone(copy, true);
+    g_people.told(copy, identity);
+    g_people.coming(copy, *person);
+}
+
+void suppress_on_people(const people::List& list) {
+    if (g_mode.load() == SuppressMode::Off || !g_set.people) return;
+    Lock lock;
+    g_list = list;
+}
+
+bool suppress_is_person_copy(uint32_t copy) {
+    if (!g_set.people) return false;
+    AcquireSRWLockShared(&g_lock);
+    const bool person = g_person_copies.count(copy) != 0;
+    ReleaseSRWLockShared(&g_lock);
+    return person;
+}
+
 void suppress_copy_shown(uint32_t copy, std::span<const uint8_t> load) {
+    if (suppress_is_person_copy(copy)) {
+        const auto person = people::spawn_of(load);
+        if (!person) return;
+        Lock lock;
+        g_people.loaded(copy, *person);
+        g_any_person = twins_act() && g_people.any();
+        g_last_sweep = 0;
+        return;
+    }
     const auto spawn = enemy_twin::spawn_of(load);
     if (!spawn || g_mode.load() == SuppressMode::Off) return;
     Lock lock;
@@ -1385,6 +1593,11 @@ void suppress_copy_shown(uint32_t copy, std::span<const uint8_t> load) {
 }
 
 void suppress_copy_died(uint32_t copy, std::span<const uint8_t> load) {
+    if (suppress_is_person_copy(copy)) {
+        Lock lock;
+        g_people.died(copy, now_ms());
+        return;
+    }
     const auto at = load.empty() ? std::nullopt : enemy_twin::spawn_of(load);
     Lock lock;
     g_twins.died(copy, now_ms(), at);
@@ -1393,14 +1606,21 @@ void suppress_copy_died(uint32_t copy, std::span<const uint8_t> load) {
 void suppress_copy_gone(uint32_t copy, bool for_good) {
     Lock lock;
     g_twins.gone(copy, for_good);
+    g_people.gone(copy, for_good);
+    if (for_good) g_person_copies.erase(copy);
     g_last_sweep = 0;
 }
 
 void suppress_copies_reset() {
     Lock lock;
     g_twins.clear();
+    g_people.clear();
+    g_person_copies.clear();
+    g_list = {};
+    g_talk.clear();
     g_ours_back.clear();
     g_any_twin = false;
+    g_any_person = false;
     g_last_sweep = 0;
     g_trust = {};
     Broken lost = kCopiesLost;
@@ -1413,6 +1633,12 @@ void suppress_copy_placed(bool placed) {
 }
 
 bool suppress_ours_back(uint32_t copy, std::span<const uint8_t> load) {
+    if (suppress_is_person_copy(copy)) {  // ours is hidden only behind a copy that stands: unpaired, it is back
+        Lock lock;
+        g_people.gone(copy, false);
+        g_last_sweep = 0;
+        return false;
+    }
     const auto spawn = enemy_twin::spawn_of(load);
     if (!spawn || g_mode.load() == SuppressMode::Off) return false;
     Lock lock;
@@ -1430,6 +1656,21 @@ bool suppress_ours_back(uint32_t copy, std::span<const uint8_t> load) {
 }
 
 bool suppress_own_stays(uint32_t copy, std::span<const uint8_t> load) {
+    if (suppress_is_person_copy(copy)) {
+        auto theirs = people::spawn_of(load);
+        if (!theirs || !twins_act()) return false;
+        const uint64_t now = now_ms();
+        Lock lock;
+        theirs->identity = g_people.identity_of(copy);
+        const auto stays = [&](const auto& all) {
+            return std::any_of(all.begin(), all.end(), [&](const auto& n) {
+                const auto& ours = n.second.person;
+                return ours && !g_dead.count(n.first) && stays_locked(n.first, *ours, now) &&
+                       (enemy_twin::same(*theirs, *ours) || people::kin(*theirs, *ours));
+            });
+        };
+        return stays(g_natives) || stays(g_held);
+    }
     if (story_shared() || !twins_act()) return false;
     auto theirs = enemy_twin::spawn_of(load);
     if (!theirs) return false;

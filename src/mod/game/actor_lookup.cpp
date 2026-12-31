@@ -61,6 +61,14 @@ std::optional<uintptr_t> find_actor(uint32_t key) {
     return std::nullopt;
 }
 
+std::optional<uint32_t> actor_clip_count(uint32_t key) {
+    const auto actor = find_actor(key);
+    const auto components = actor ? read_ptr(*actor + off::kActor_ComponentTable) : std::nullopt;
+    const auto control = components ? read_ptr(*components + off::kComponents_CharacterControl) : std::nullopt;
+    const auto model = control ? read_ptr(*control + 0xE8) : std::nullopt;
+    return model ? read<uint32_t>(*model + 0x168) : std::nullopt;
+}
+
 std::optional<proto::Vec3> actor_world_position(uint32_t key) {
     auto actor = find_actor(key);
     if (!actor) return std::nullopt;

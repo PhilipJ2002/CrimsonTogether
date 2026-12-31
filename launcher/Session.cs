@@ -151,8 +151,8 @@ internal static class Ini
     private static bool LauncherOwned(string section, string key) => (section.ToLowerInvariant(), key.ToLowerInvariant()) switch
     {
         ("general", "player_name") or ("net", "transport") or ("net", "role") or ("relay", "server") or ("relay", "room")
-            // It lets a friend's progress into this player's save: only the box they see decides.
-            or ("coop", "share_story") => true,
+            // A friend's progress in this player's save, and two untried features: only the boxes they see decide.
+            or ("coop", "share_story") or ("coop", "suppress_people") or ("coop", "show_pet") => true,
         _ => false,
     };
 
@@ -215,6 +215,9 @@ internal sealed class Settings
     public bool HorseCopy { get; set; } = true;
     /// <summary>Off by default: [coop] share_story (quests and boss fights count for both players, src/common/share_gate.h).</summary>
     public bool ShareStory { get; set; }
+    /// <summary>Off by default, never tried in the game: [coop] suppress_people (only the one who joins) and show_pet (both).</summary>
+    public bool Villagers { get; set; }
+    public bool ShowPet { get; set; }
 
     /// <summary>The tests point this at a folder of their own.</summary>
     internal static string FilePath =

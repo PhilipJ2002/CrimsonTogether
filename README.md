@@ -42,10 +42,11 @@ This is **off** until you both turn it on, each in your own launcher under **Co-
   worked. In a brand-new game, save once, close the game and start it again.
 - **Who hosts?** The one who is less far in the story.
 - The host leads: quest steps the host does also count for the guest, not the other way round.
-- Bosses are not properly shared: the guest may see the host's boss next to their own, or instead of it, and
-  it may fall for only one of you. If that happens, the host can press Ctrl+F7 to stop sending enemies, and
-  again after the fight. With quest sharing on, the host's win can still move the guest's quest on, or leave
-  it stuck. Both save before a boss; if the guest's quest jumps, close the game and do not play on in that save.
+- Bosses are still not properly shared. With quest sharing on, a boss that no camp or schedule placed should
+  stay the guest's own, with no copy of the host's beside it, and the host's blows do not show on it. A boss may
+  still appear twice or be replaced by the host's, and the host's win can still move the guest's quest on, or
+  leave it stuck. Both save before a boss; if the guest's quest jumps, close the game and do not play on in that
+  save. If the guest sees two, the host can press Ctrl+F7 to stop sending enemies, and again after the fight.
 - Changes count from the next start out of the launcher.
 
 ## Getting an old save back
@@ -81,7 +82,7 @@ yet: if Steam asks which save to use, choose the one on this PC.
 | Ctrl+7, Ctrl+8, Ctrl+9 | Rock-paper-scissors, hunt, hide and seek |
 | Ctrl+- and Ctrl+= | Duel, fishing |
 | Ctrl+0 | Stops a game |
-| Ctrl+F7 | Host only: turns the copies of your enemies in the friend's world **off**, and on again |
+| Ctrl+F7 | Host only: turns the copies of your enemies (and people) in the friend's world **off**, and on again |
 | Ctrl+F12 | Writes a numbered mark in the log, for when something odd happens |
 
 To give an item, throw it away next to your friend.
@@ -93,9 +94,16 @@ To give an item, throw it away next to your friend.
 - While one of you is in **another area** (a dungeon, a dream, a boss's own place), nothing of the world
   is shared until you meet again.
 - While your friend rides, their character can freeze and reload.
-- **Bosses** are not properly shared: the guest may see the host's boss next to their own, or instead of it,
-  and it may fall for only one of you. If that happens, the host can press Ctrl+F7 to stop sending enemies,
-  and again after the fight.
+- **Bosses** are not properly shared: each of you may fight your own, or the guest may see two or only the
+  host's. With quest sharing on, save before a boss.
+- **Ordinary people** (new, off, never tried in the game): switched on, the guest should see the host's villagers near the two of
+  you, at most 32 at once. They may only stand, the guest gets nothing from them and cannot hurt them (a guard
+  only while it fights), and a merchant or quest giver that only the guest has can be hidden while the host is
+  near. A person a quest placed may vanish this way, and the quest then stalls: turn it off and start the game
+  again from the launcher. To try it (back up your save first), turn on **Host's villagers** under **Co-op settings** in the
+  launcher. Only the switch of the one who joins matters.
+- **Pets** are off. To try the copy of your friend's pet (never tried in the game, back up your saves first), you
+  both turn on **Your friend's pet** under **Co-op settings**.
 - Equipment, and items that do not stack, cannot be given.
 - After an update of the game the mod stays off until there is a new version of it.
 

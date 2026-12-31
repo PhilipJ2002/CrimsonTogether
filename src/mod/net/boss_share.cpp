@@ -11,6 +11,7 @@
 
 #include "common/boss_state.h"
 #include "common/enemy_load.h"
+#include "common/enemy_twin.h"
 #include "common/keys.h"
 #include "mod/game/offsets.h"
 #include "mod/log.h"
@@ -55,8 +56,8 @@ T read(const uint8_t* p) {
     return v;
 }
 
-// g_mutex held. Our own boss's load. Only one that a stage placed: what else carries a boss's character
-// (the open world's uniques, a twin of ours) is shared as an enemy.
+// g_mutex held. Our own boss's load. Only one that a stage placed is shared as a boss. What else carries a boss's
+// character (the open world's uniques, a twin of ours) is shared as an enemy, or else is kept (Fights::on_kept).
 void on_load(std::span<const uint8_t> load, uint64_t now) {
     const auto head = enemy_load::read_head(load);
     if (!head || head->owner || !keys::is_game_world_key(head->key) || !enemy_load::is_excluded_variant(head->variant)) return;
@@ -66,11 +67,17 @@ void on_load(std::span<const uint8_t> load, uint64_t now) {
         g_fights.on_load(head->key, stage->hash, head->variant, stage->id, std::move(name), now);
         return;
     }
+    // A camp member is its camp's business (native_suppress.cpp holds it with its leader).
+    const auto tail = enemy_load::parse_tail(load);
+    const bool kept = !(tail && tail->parent) && !enemy_twin::own_spawn(load);
+    if (kept) g_fights.on_kept(head->key, head->variant);
     static std::set<uint32_t> told;
     if (told.size() < 64 && told.insert(head->variant).second) {
-        log::info("Boss: {} (character {}, 0x{:08X}) is of no stage we can read (origin '{}', {} B): not shared as a boss",
+        log::info("Boss: {} (character {}, 0x{:08X}) is of no stage we can read (origin '{}', faction {}, type {}, {} B): "
+                  "not shared as a boss; {}",
                   enemy_load::name(load), head->variant, head->key, static_cast<char>(enemy_load::origin(load).kind),
-                  load.size());
+                  head->faction, head->type, load.size(),
+                  kept ? "ours stays and a copy of the host's waits" : "a copy of the host's may stand in for ours");
     }
 }
 

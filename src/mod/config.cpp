@@ -212,6 +212,7 @@ Config load_config(const std::wstring& ini_path) {
     // fault or a crash.
     c.coop_horse_wanted = read_uint(ini_path, L"coop", L"horse", 1) != 0;
     c.coop_horse = c.coop_horse_wanted;
+    c.coop_show_pet = read_uint(ini_path, L"coop", L"show_pet", 0) != 0;
     c.coop_equip = read_uint(ini_path, L"coop", L"equip", 1) != 0;
     c.coop_ride_follow = read_uint(ini_path, L"coop", L"ride_follow", 1) != 0;
     c.coop_damage = read_uint(ini_path, L"coop", L"damage", 0) != 0;
@@ -247,6 +248,7 @@ Config load_config(const std::wstring& ini_path) {
         // 0 / off, dry, 1 / on; anything else is the dry run.
         const std::wstring v = read_string(ini_path, L"coop", L"suppress", "dry");
         c.coop_suppress = (v == L"0" || v == L"off") ? 0 : (v == L"1" || v == L"on") ? 2 : 1;
+        c.coop_suppress_people = read_uint(ini_path, L"coop", L"suppress_people", 0) != 0;
         c.coop_suppress_radius_m = read_float(ini_path, L"coop", L"suppress_radius_m", 150.0f, 50.0f, 300.0f);
         c.coop_suppress_off_m = read_float(ini_path, L"coop", L"suppress_off_m", c.coop_suppress_radius_m + 100.0f,
                                            c.coop_suppress_radius_m + 5.0f, c.coop_suppress_radius_m + 100.0f);

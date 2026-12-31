@@ -167,6 +167,14 @@ public:
     void set_scale(float k) { scale_ = coop_scaling::clamp_scale(k); }
 
     // ---- what our own game says
+    // A boss or unique of ours that no copy may stand in for (enemy_twin::own_spawn) and whose stage we cannot read,
+    // as every one on 4090: nothing is shared about it, but the host's copy of that character waits, and while blows
+    // go between it and our player so do the host's quest steps.
+    // shortcut: a named enemy of ours that is no quest's boss counts the same; until a 4090 load's stage can be read.
+    void on_kept(uint32_t key, uint32_t variant) {
+        if (kept_.size() < kMaxTracked || kept_.count(key)) kept_[key] = variant;
+    }
+
     void on_load(uint32_t key, uint32_t stage, uint32_t variant, uint32_t sub, std::string name, uint64_t now) {
         if (const Own* b = find(key)) {
             if (b->variant == variant && !b->dead) return;  // the same one told again
@@ -184,6 +192,7 @@ public:
 
     // `left`: a loading screen or the distance took it, not its stage.
     void on_removed(uint32_t key, uint64_t now, bool left = false) {
+        kept_.erase(key);
         Own* b = find(key);
         if (!b) return;
         // A boss whose stage keeps it from dying just goes at its last bit when it is beaten, some behind a
@@ -233,6 +242,7 @@ public:
     // The receipt of a blow of our player's.
     void on_receipt(uint32_t key, int64_t damage, uint64_t now) {
         if (damage > 0 && cut_ && now - cut_ms_ >= kCutStartMs) end_cutscene(now);  // we strike nobody in one
+        if (damage > 0) blow_kept(key, now);
         Own* b = find(key);
         if (!b || damage <= 0 || (b->dead && !b->f.id)) return;
         tidy(*b, now);
@@ -243,6 +253,7 @@ public:
     }
 
     void on_struck_us(uint32_t key, uint64_t now) {
+        blow_kept(key, now);
         if (Own* b = find(key); b && !b->dead) blow(*b, false, now);
     }
 
@@ -419,6 +430,7 @@ public:
     uint64_t cutscene_until() const { return cut_ ? cut_ms_ + kCutsceneMs : 0; }
     // This character is a boss our own game has: a copy of theirs would stand next to it.
     bool own_here(uint32_t variant, uint64_t now) const {
+        if (std::any_of(kept_.begin(), kept_.end(), [&](const auto& k) { return k.second == variant; })) return true;
         // Theirs by its stage, when they tell of it: the same character may just be standing in our town,
         // and in our stage the boss may be another phase's.
         const auto theirs = std::find_if(theirs_.begin(), theirs_.end(),
@@ -432,7 +444,7 @@ public:
     // Until when we count as in a fight, if nothing more happens. Also for a moment after it: the stage is still
     // ending, or changing phase.
     uint64_t fight_until() const {
-        uint64_t until = 0;
+        uint64_t until = kept_until_;
         for (const Own& b : mine_) {
             if (b.f.id) until = std::max(until, b.alive() ? b.f.blow_ms + kFightMs : b.end_ms + kBetweenMs);
         }
@@ -541,6 +553,16 @@ private:
     uint32_t next_id() {
         rng_ ^= rng_ << 13, rng_ ^= rng_ >> 17, rng_ ^= rng_ << 5;
         return rng_;
+    }
+
+    void blow_kept(uint32_t key, uint64_t now) {
+        const auto k = kept_.find(key);
+        if (k == kept_.end()) return;
+        if (now >= kept_until_) {
+            note("blows with our 0x{:08X} (character {}), of no stage we can read: the host's quest steps wait", key,
+                 k->second);
+        }
+        kept_until_ = now + kFightMs;
     }
 
     void end_cutscene(uint64_t now) {
@@ -680,6 +702,8 @@ private:
     }
 
     std::vector<Own> mine_;
+    std::map<uint32_t, uint32_t> kept_;  // key -> character (on_kept)
+    uint64_t kept_until_ = 0;
     std::vector<Report> theirs_;  // their last message, kept when the link is lost (blow)
     std::vector<Won> won_;        // theirs fell, ours has not
     std::set<uint32_t> ended_;    // fights of theirs already looked at for that

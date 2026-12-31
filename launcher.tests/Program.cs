@@ -192,8 +192,24 @@ Check(Mod.IsNewer(new Version(0, 0, 1), null) && !Mod.IsNewer(null, new Version(
     // [coop] share_story lets a friend's progress into the player's own save: on only while the player's box is ticked.
     Check(!new Settings().ShareStory && Ini.Get(host, "coop", "share_story") == "0" && Ini.Get(guest, "coop", "share_story") == "0",
           "share story: off by default, in both templates too");
+    // The two untried features go the same way.
+    Check(!new Settings().Villagers && !new Settings().ShowPet && Ini.Get(guest, "coop", "suppress_people") == "0"
+          && Ini.Get(host, "coop", "show_pet") == "0" && Ini.Get(guest, "coop", "show_pet") == "0", "villagers and pet: off by default");
     foreach (var on in new[] { true, false })
     {
+        // The pet box the other way round than the villagers box: one never writes the other's key.
+        var boxes = new Settings { Villagers = on, ShowPet = !on };
+        boxes = System.Text.Json.JsonSerializer.Deserialize<Settings>(System.Text.Json.JsonSerializer.Serialize(boxes))!;
+        var against = $"[coop]\r\nsuppress_people={(on ? 0 : 1)}\r\nshow_pet={(on ? 1 : 0)}\r\n";
+        foreach (var asHost in new[] { true, false })
+        {
+            var start = CoopSettings.Apply(Ini.Build(asHost, "Rowan", "1.2.3.4:37020", "01ABCDEFGHJKMNPQ"), boxes);
+            foreach (var written in new[] { start, Ini.Merge(start, against, null), Ini.Merge(start, null, against) })
+                foreach (var (key, ticked) in new[] { ("suppress_people", on), ("show_pet", !on) })
+                    Check(Ini.Get(written, "coop", key) == (ticked ? "1" : "0") && Ini.Entries(written).Count(e => e.Key == key) == 1,
+                          $"{key}: only the box decides what a Start writes (ticked: {ticked}, host: {asHost})");
+        }
+
         // After an update: the settings read back from their file, a fresh template, and older files that say the opposite.
         var kept = System.Text.Json.JsonSerializer.Deserialize<Settings>(System.Text.Json.JsonSerializer.Serialize(new Settings { ShareStory = on }))!;
         Check(kept.ShareStory == on, $"share story: the settings remember it (on: {on})");

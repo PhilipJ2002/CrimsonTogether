@@ -39,6 +39,7 @@
 #include "mod/render/hud.h"
 #include "mod/net/horse_diag.h"
 #include "common/keys.h"
+#include "common/load_records.h"
 #include "mod/net/local_capture.h"
 
 namespace cdmp::net {
@@ -79,31 +80,10 @@ uint32_t rd32(const Bytes& v, size_t off) {
     return x;
 }
 
-struct RecordHead {
-    uint8_t type;
-    uint32_t key, owner;
-    uint8_t index;
-};
-
-std::optional<std::vector<RecordHead>> record_chain(const Bytes& v) {
-    std::vector<RecordHead> out;
-    size_t at = 0;
-    while (at + 2 <= v.size()) {
-        uint16_t len;
-        std::memcpy(&len, v.data() + at, 2);
-        at += 2;
-        if (len < 5 || at + len > v.size() || out.size() >= 8) return std::nullopt;
-        RecordHead h{v[at], rd32(v, at + 1), 0, 0xFF};
-        if (len >= 10) {
-            h.owner = rd32(v, at + 5);
-            h.index = v[at + 9];
-        }
-        out.push_back(h);
-        at += len;
-    }
-    if (at != v.size()) return std::nullopt;
-    return out;
-}
+using load_records::kPetCopy;
+using load_records::record_chain;
+using load_records::RecordHead;
+using load_records::replace_u32;
 
 // 0.5.90: set while our "playing another character" notice is up (cleared by a load that goes in).
 std::atomic<bool> g_other_char_notice{false};
@@ -147,7 +127,7 @@ bool set_character_no(Bytes& user, Bytes& body) {
 bool is_actor_key(uint32_t v) { return keys::is_actor_key(v); }
 bool is_puppet_key(uint32_t v) {
     return v == kPuppetUser || v == kPuppetPlayer || v == kPuppetBody || v == kPuppetHorse ||
-           v == kPuppetHorseParty;
+           v == kPuppetHorseParty || v == kPetCopy || v == load_records::kPetCopyParty;
 }
 // True if a key of some other actor (of the sender's world) is left anywhere.
 bool has_foreign_key(const Bytes& v) {
@@ -168,19 +148,6 @@ uint64_t steady_ms() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                      std::chrono::steady_clock::now().time_since_epoch())
                                      .count());
-}
-
-// Replaces every (unaligned) occurrence; packets are packed, keys can sit anywhere.
-int replace_u32(Bytes& v, uint32_t from, uint32_t to) {
-    int n = 0;
-    for (size_t i = 0; i + 4 <= v.size(); ++i) {
-        if (std::memcmp(v.data() + i, &from, 4) == 0) {
-            std::memcpy(v.data() + i, &to, 4);
-            ++n;
-            i += 3;
-        }
-    }
-    return n;
 }
 
 uint32_t u32_at(const Bytes& v, size_t off) {
@@ -234,6 +201,14 @@ bool g_horse_kept = false;       // a horse copy is in the world without its rid
 uint64_t g_horse_not_before = 0; // and not before this (player packets first)
 float g_horse_pending_pos[3]{};  // the place in g_horse_pending
 std::atomic<bool> g_horse_enabled{false};
+// [coop] show_pet, under g_mutex: their pet as they sent it (kept to load it again with their character),
+// and its load, which waits for the pet's first action as the horse's does.
+std::atomic<bool> g_pet_enabled{false};
+std::optional<proto::PetInfo> g_pet_info;
+Bytes g_pet_pending;
+float g_pet_pending_pos[3]{};
+uint64_t g_pet_not_before = 0;
+bool g_pet_spawned = false;  // a pet copy belongs to the puppet (pending or loaded)
 std::atomic<bool> g_equip_enabled{true};
 // Serial of the equipment messages we inject. The client applies an
 // OtherEquipItemAck only if its serial is above the copy's last one
@@ -337,7 +312,7 @@ void purge_movement() {
             // and the next one failed ("Actor creation failed", 31-12 01:14:12).
             uint32_t loads = 0;  // the actor key of a user's load
             if (p.packet.size() >= 5 + 0x12) std::memcpy(&loads, p.packet.data() + 5 + 0x0E, 4);
-            return key == kPuppetHorse || loads == kPuppetHorse;
+            return key == kPuppetHorse || loads == kPuppetHorse || key == kPetCopy || loads == kPetCopy;
         }
         return (key & 0xFFFF0000u) != 0xB01F0000u;
     });
@@ -1824,7 +1799,74 @@ bool spawn_horse(const proto::SpawnInfo& info, uint64_t now) {
     return true;
 }
 
+// Takes the pet copy out of the game (or forgets the load still waiting).
+void remove_pet() {
+    bool loaded = false;
+    {
+        std::lock_guard lock(g_mutex);
+        loaded = g_pet_spawned && g_pet_pending.empty();
+        g_pet_spawned = false;
+        g_pet_pending.clear();
+    }
+    if (!loaded) return;
+    // A load still queued would land after the removal and stay.
+    AcquireSRWLockExclusive(&g_queue_lock);
+    std::erase_if(g_queue, [](const Pending& p) {
+        return !p.movement && p.packet.size() >= 5 + 0x12 && std::memcmp(p.packet.data() + 5 + 0x0E, &kPetCopy, 4) == 0;
+    });
+    ReleaseSRWLockExclusive(&g_queue_lock);
+    Bytes payload = {0x04, 0x00, 0x00, 0x00, 0x00, 0x15, 0, 0, 0, 0};
+    std::memcpy(payload.data() + 6, &kPetCopy, 4);
+    enqueue_at(make_packet(off::kOpRemoveActorAck, payload), steady_ms(), /*movement=*/false);
+    log::info("Puppet: pet copy remove queued");
+}
+
+// Their pet's load made ready for their copy, if it is in our world and the pet is that character's.
+void prepare_pet(uint64_t now) {
+    if (!g_pet_enabled) return;
+    proto::PetInfo info;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_spawned || g_pet_spawned || !g_pet_info || g_pet_info->user_key != g_src_user_key ||
+            g_pet_info->player_key != g_src_player_key) {
+            return;
+        }
+        info = *g_pet_info;
+    }
+    const float pos[3] = {info.pos.x + g_offset_x, info.pos.y, info.pos.z};
+    Bytes load = info.load;
+    std::string why = load_records::make_pet_copy(load, info.user_key, info.player_key, info.pet_key, pos);
+    if (why.empty() && names_our_player(load)) why = "names our own player";
+    if (!why.empty()) {
+        static std::atomic<int> told{0};
+        if (told++ < 5) log::warn("Puppet: the other player's pet not loaded ({}). Please report this line.", why);
+        return;
+    }
+    std::lock_guard lock(g_mutex);
+    g_pet_pending = make_packet(off::kOpActorLoadDataAck, load);
+    std::memcpy(g_pet_pending_pos, pos, sizeof pos);
+    g_pet_not_before = now + 3000;  // as the horse's: the copy's user first
+    g_pet_spawned = true;
+    log::info("Puppet: pet prepared ({} bytes); loaded with its first action", load.size());
+}
+
 bool queue_first_action(const proto::SpawnInfo& info, const float pos[3], uint64_t at);  // 0.5.52, below
+
+void puppet_set_pet_enabled(bool on) { g_pet_enabled = on; }
+
+void puppet_pet(std::optional<proto::PetInfo> info) {
+    {
+        std::lock_guard lock(g_mutex);
+        // The same pet again: the copy stays.
+        if (g_pet_spawned && info && g_pet_info && info->load == g_pet_info->load) return;
+    }
+    remove_pet();
+    {
+        std::lock_guard lock(g_mutex);
+        g_pet_info = std::move(info);
+    }
+    prepare_pet(steady_ms());
+}
 
 void puppet_log_key_context(const proto::SpawnInfo& info) {
     log::info("Puppet diag: their copy keeps failing to load here - where the sender's keys sit in their load "
@@ -2047,6 +2089,7 @@ bool puppet_spawn(const proto::SpawnInfo& info) {
         g_horse_spawned = true;
         g_src_horse_key = info.horse_key;
     }
+    prepare_pet(now);
     log::info("Puppet: spawn queued at ({:.1f}, {:.1f}, {:.1f}) (2 packets, {} + {} bytes, "
               "sender player 0x{:08X}, generation {})",
               pos[0], pos[1], pos[2], user.size(), body.size(), info.player_key, info.generation);
@@ -2093,6 +2136,7 @@ bool puppet_remove() {
         g_spawned = false;
     }
     purge_movement();  // no movement for an actor that is about to disappear
+    remove_pet();
     g_gap_ref_stale = true;
     // RemoveActorAck payload: 04 00 00 00 00 | type | u32 key. The type byte
     // varies per actor kind and is not understood yet; 0x15 is the most common.
@@ -2140,6 +2184,8 @@ void puppet_forget() {
         g_horse_spawned = false;
         g_horse_pending.clear();
         g_horse_kept = g_keep_horse = false;
+        g_pet_spawned = false;
+        g_pet_pending.clear();
     }
     purge_movement();
     g_gap_ref_stale = true;
@@ -2480,6 +2526,26 @@ std::optional<proto::Vec3> puppet_position_with_them() {
 uint64_t g_horse_ridden_until = 0;
 uint64_t g_horse_moves_derived = 0;
 
+// Settles in the game whether their standing horse still warps: every Move that places its copy passes here
+// (their horse's actions carry a place too and are not watched).
+void watch_horse_place(const Bytes& move, size_t at, uint64_t now) {
+    static ride_math::V3 before[8];
+    static uint64_t last_ms = 0;
+    static int told = 0;
+    ride_math::V3 p;
+    std::memcpy(&p, move.data() + at, sizeof p);
+    const ride_math::V3 last = before[std::size(before) - 1];
+    if (told < 10 && ride_math::there_and_back(before, std::size(before), p)) {
+        ++told;
+        log::info("Puppet: their horse copy was sent {:.2f} m away and back to ({:.1f}, {:.1f}, {:.1f}), {} ms after "
+                  "the place before ({} of 10 told)",
+                  std::hypot(last.x - p.x, last.y - p.y, last.z - p.z), p.x, p.y, p.z, now - last_ms, told);
+    }
+    std::copy(std::begin(before) + 1, std::end(before), std::begin(before));
+    before[std::size(before) - 1] = p;
+    last_ms = now;
+}
+
 void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
     if (!g_horse_spawned) return;
     float hp[7];  // place, rotation
@@ -2498,6 +2564,7 @@ void ride_horse(const Bytes& rider_req, uint64_t now, uint64_t delay_ms) {
     auto ack = move_ack(h);
     std::memcpy(g_ref_pos, ref, sizeof ref);
     if (!ack) return;
+    watch_horse_place(h, move_parent::kWorldPos, now);
     enqueue_at(make_packet(off::kOpMoveActorAck, *ack), movement_due(now + delay_ms), /*movement=*/true);
     g_horse_ridden_until = now + 200;
 }
@@ -2564,6 +2631,81 @@ void puppet_note_own_horse_action(const Bytes& req) {
     note_horse_lower(req, "our own horse");
 }
 
+// A mount's or pet's load and the actor's first action, together: a copy with no action running crashed the
+// game. It stands where the action says: the load has its place of when it was sent, on 31-12 a ride behind.
+// False (keep waiting) when the action is not usable.
+bool queue_load_with_action(Bytes& load, const float placed[3], const Bytes& action, uint64_t due) {
+    float keep[3];
+    std::memcpy(keep, g_ref_pos, sizeof keep);
+    auto first = start_action_ack(action);
+    std::memcpy(g_ref_pos, keep, sizeof keep);
+    if (!first) return false;
+    constexpr size_t place = kActionMoveData + kAck + move_parent::kWorldPos;
+    float at[3];
+    std::memcpy(at, first->data() + place, sizeof at);
+    if (sane_pos(*first, place) && !move_parent::near_origin(at)) replace_place(load, placed, at);
+    // Same due time: the queue is stable, so the action lands right behind the load (retried by the client
+    // until the actor exists).
+    enqueue_at(std::move(load), due, /*movement=*/false);
+    enqueue_at(make_packet(off::kOpStartActionAck, *first), due, /*movement=*/false);
+    return true;
+}
+
+// The pet's own messages. shortcut: only what the pet sends itself (no Moves from memory as for the unridden
+// horse), add those if the sender's "our pet ... sends" line shows few Moves.
+void pet_event(proto::EventKind kind, const Bytes& payload, uint64_t now, uint64_t delay_ms) {
+    const size_t parent_at = kind == proto::EventKind::Move          ? off::kMoveParent
+                             : kind == proto::EventKind::StartAction ? off::kActionParent
+                                                                     : 0x54;
+    if (payload.size() < parent_at + 4) return;
+    // On something (a horse, a carrier): none of that here, and a copy relative to nothing froze.
+    if (const uint32_t parent = u32_at(payload, parent_at); parent != 0 && parent != 0xFFFFFFFFu) return;
+    Bytes load;
+    uint64_t load_at = 0;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_pet_spawned) return;
+        if (!g_pet_pending.empty()) {
+            if (kind != proto::EventKind::StartAction) return;
+            if (!game::find_actor(kPuppetPlayer)) return;  // the copy's player first
+            load = std::move(g_pet_pending);
+            g_pet_pending.clear();
+            load_at = std::max(now, g_pet_not_before);
+        }
+    }
+    if (!load.empty()) {
+        if (!queue_load_with_action(load, g_pet_pending_pos, payload, load_at)) {
+            std::lock_guard lock(g_mutex);
+            g_pet_pending = std::move(load);
+            return;
+        }
+        log::info("Puppet: pet load queued together with its first action");
+        return;
+    }
+    uint16_t op = 0;
+    std::optional<Bytes> ack;
+    float ref[3];
+    std::memcpy(ref, g_ref_pos, sizeof ref);  // the shift reference stays the rider's
+    switch (kind) {
+        case proto::EventKind::Move:
+            op = off::kOpMoveActorAck;
+            ack = move_ack(payload);
+            break;
+        case proto::EventKind::StartAction:
+            op = off::kOpStartActionAck;
+            ack = start_action_ack(payload);
+            break;
+        case proto::EventKind::Rotate:
+            op = off::kOpRotateActorAck;
+            ack = rotate_ack(payload);
+            break;
+        default:
+            return;
+    }
+    std::memcpy(g_ref_pos, ref, sizeof ref);
+    if (ack) enqueue_at(make_packet(op, *ack), movement_due(now + delay_ms), /*movement=*/true);
+}
+
 // The horse's own messages (unridden moves, actions, turns).
 void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, uint64_t delay_ms) {
     if (!g_horse_spawned) return;
@@ -2587,25 +2729,11 @@ void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, u
         }
     }
     if (!load.empty()) {
-        float keep[3];
-        std::memcpy(keep, g_ref_pos, sizeof keep);
-        auto first = start_action_ack(payload);
-        std::memcpy(g_ref_pos, keep, sizeof keep);
-        if (!first) {
+        if (!queue_load_with_action(load, g_horse_pending_pos, payload, load_at)) {
             std::lock_guard lock(g_mutex);
             g_horse_pending = std::move(load);  // wait for a usable one
             return;
         }
-        // It stands where this action says: the load has its place of their last SpawnInfo, on 31-12 a ride
-        // behind.
-        constexpr size_t place = kActionMoveData + kAck + move_parent::kWorldPos;
-        float at[3];
-        std::memcpy(at, first->data() + place, sizeof at);
-        if (sane_pos(*first, place) && !move_parent::near_origin(at)) replace_place(load, g_horse_pending_pos, at);
-        // Same due time: the queue is stable, so the action lands right
-        // behind the load (retried by the client until the horse exists).
-        enqueue_at(std::move(load), load_at, /*movement=*/false);
-        enqueue_at(make_packet(off::kOpStartActionAck, *first), load_at, /*movement=*/false);
         log::info("Puppet: horse load queued together with its first action ({} bytes)", payload.size());
         return;
     }
@@ -2619,6 +2747,7 @@ void horse_event(proto::EventKind kind, const Bytes& payload_in, uint64_t now, u
             if (now < g_horse_ridden_until) return;
             op = off::kOpMoveActorAck;
             ack = move_ack(payload);
+            if (ack) watch_horse_place(payload, move_parent::kWorldPos, now);
             break;
         case proto::EventKind::StartAction:
             op = off::kOpStartActionAck;
@@ -2768,7 +2897,8 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
     const uint32_t key = u32_at(payload, key_at);
     const uint32_t src_horse = g_src_horse_key;
     const bool is_horse = src_horse && key == src_horse;
-    if (key != src && !is_horse) return;
+    const bool is_pet = key == kPetCopy;  // the sender names its pet so (local_capture)
+    if (key != src && !is_horse && !is_pet) return;
     replace_u32(payload, src, kPuppetPlayer);
     if (src_horse) replace_u32(payload, src_horse, kPuppetHorse);
     if (const uint32_t user = g_src_user_key) {
@@ -2792,6 +2922,10 @@ void puppet_event(const proto::GameEvent& ev, int64_t ts_shift_ms, uint64_t dela
 
     if (is_horse) {
         horse_event(ev.kind, payload, now, move_hold);
+        return;
+    }
+    if (is_pet) {
+        pet_event(ev.kind, payload, now, move_hold);
         return;
     }
 

@@ -141,7 +141,8 @@ public:
         static const char* const kRel[] = {"?",           "Spawn",       "Despawn",    "Equip",  "Relay",
                                            "EnemySpawn",  "EnemyRemove", "EnemyState", "EnemyZone",
                                            "Loading",     "Chat",        "Revive",     "Game",   "Share",
-                                           "Story",       "Boss",        "EnemyTwin",  "Item",   "Pair"};
+                                           "Story",       "Boss",        "EnemyTwin",  "Item",   "Pair",
+                                           "People",      "Pet"};
         switch (k >> 8) {
             case kControl: return "Control";
             case kState: return "State";
