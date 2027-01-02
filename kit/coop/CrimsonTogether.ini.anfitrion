@@ -1,0 +1,160 @@
+; Crimson Together 0.7.1 - cooperativo (version de prueba) - ANFITRION
+[general]
+; Tu nombre (lo ve el otro jugador)
+player_name=Jugador
+startup_delay_ms=0
+
+[net]
+enabled=1
+; steam = por Steam, solo con amigos de Steam. udp = solo pruebas en este mismo PC
+transport=steam
+; host = anfitrion (espera a su amigo); guest = invitado (se conecta al anfitrion)
+role=host
+; Solo UDP: IP del anfitrion (el invitado) / puerto en el que escucha el anfitrion
+peer_host=127.0.0.1
+peer_port=37015
+send_rate_hz=20
+; 1 = espera 1 hora (no 5 s) antes de dar por perdido al otro jugador; solo para depurar
+debug_no_timeout=0
+
+[steam]
+; Invitado: SteamID64 del anfitrion (17 cifras). Vacio = el unico amigo que este
+; jugando a Crimson Desert ahora mismo.
+; Anfitrion: vacio = acepta a cualquier amigo que este jugando.
+peer_steamid=
+
+[overlay]
+; Marcador con el nombre y la vida del otro jugador sobre su cabeza
+enabled=1
+self_marker=0
+; Idioma de los textos del panel: en = ingles, es = espanol
+; Language of the panel's texts: en = English, es = Spanish
+language=en
+
+[sniffer]
+; Necesario para el cooperativo (lee y envia los mensajes internos del juego)
+enabled=1
+; 1 = ademas los graba en ficheros CrimsonTogether_packets_* (50-100 MB por sesion). Activado para la prueba:
+; enviadnos esos ficheros junto con CrimsonTogether.log
+record=1
+
+[coop]
+; 1 = el otro jugador aparece como un personaje en tu mundo
+enabled=1
+; Retardo de reproduccion en ms: se adapta a la conexion entre delay_floor_ms y delay_ms
+; (mas = escaladas mas suaves, pero mas retraso). delay_floor_ms=delay_ms = retardo fijo.
+delay_ms=300
+delay_floor_ms=120
+; 1 = copia tu carpeta de partidas antes de la primera conexion de cada sesion (se guardan
+; las 5 ultimas y, para siempre, las de antes de compartir misiones, en
+; %LOCALAPPDATA%\Pearl Abyss\CD\save_crimson_together_backups)
+save_backup=1
+; 1 = compartir misiones y peleas contra jefes. Solo funciona si lo activais LOS DOS, y solo cuando ya se han
+; copiado las dos carpetas de partidas (como arriba): el progreso del otro entra tambien en tu partida.
+share_story=0
+; JEFES DE MISION (NUEVO, SIN PROBAR en el juego, APAGADO). Solo cuenta con share_story. Con 1, si los dos peleais
+; contra el mismo jefe de la misma escena, lo que uno le quita se le quita tambien al del otro, y al caer uno se
+; termina el otro. Puede saltarse una fase en la que el jefe es inmune y atascar la mision: guarda antes.
+; 0 = cada uno el suyo.
+share_bosses=0
+; Desplazamiento lateral del otro jugador en metros (0 = posicion exacta)
+offset_m=0
+; El otro jugador se cambia el equipo como en su partida
+equip=1
+; Su caballo (monta y cabalga; al bajarse, su personaje se recarga en 1-2 s)
+horse=1
+; La mascota del otro. NUNCA probado en el juego. Para probarlo (guarda antes): show_pet=1 aqui en los dos PCs.
+; Con el launcher manda su interruptor "Your friend's pet" (Co-op settings), no este archivo ni CrimsonTogether.user.ini.
+; The other player's pet. NEVER tried in the game. To try it (save first): show_pet=1 here on both PCs. With the
+; launcher its switch "Your friend's pet" (Co-op settings) decides, not this file or CrimsonTogether.user.ini.
+show_pet=0
+; Dano "espejo" antiguo (golpes del otro a enemigos de su mundo -> enemigo parecido del tuyo).
+; Apagado: ahora los enemigos se comparten (ver abajo)
+damage=0
+; El otro jugador en el minimapa y el mapa (M): flecha con borde
+minimap_icon=0x124
+; Marcador en el mapa cuando su personaje no esta cargado (por ejemplo, muy lejos)
+map_pin=1
+; ENEMIGOS COMPARTIDOS (experimental). El anfitrion manda: sus enemigos aparecen copiados en el mundo
+; del invitado solos (Ctrl+F7 los quita y los vuelve a poner). Pueden atacar a la copia del invitado
+enemies_target_copy=1
+; 1 = las copias salen solas al empezar a luchar (sin pulsar Ctrl+F7)
+enemy_auto=1
+; Los golpes del invitado a esas copias hieren, tambalean y matan a tus enemigos reales
+guest_hits=1
+guest_hit_stagger=1
+; Tu personaje reacciona (tambaleo, derribo) a los golpes que los enemigos del otro dan a tu copia en su
+; mundo, y puede morir por ellos (muerte normal, reapareces como siempre)
+player_hit_react=1
+player_hit_lethal=1
+; Cuantos de tus enemigos a la vez atacan a la copia del invitado (como contigo). 0 = casi nunca le atacan
+copy_attack_slots=2
+; Hora del dia: el anfitrion envia la suya y el invitado la toma (1 = enviar la tuya)
+time_sync=1
+; ZONA DE ENEMIGOS (fase 5, en pruebas): la decide el INVITADO con su suppress=. Cuando la pide,
+; el anfitrion copia todos sus enemigos de la zona (no solo los que luchan), y la gente cercana si el
+; invitado activa "Host's villagers" (sin probar). En el anfitrion esta clave no cambia nada; necesita enemy_auto=1 y [dev] enemy_relay=1
+suppress=dry
+; 1 = los subtitulos de las conversaciones del otro se ven tambien en tu pantalla, y los tuyos en la suya
+; (0 = ni se envian ni se ven). Con el launcher, ponlo en CrimsonTogether.user.ini: el launcher reescribe este archivo.
+; 1 = the subtitles of each other's conversations are shown on screen too (0 = neither sent nor shown).
+; With the launcher, put it in CrimsonTogether.user.ini: the launcher rewrites this file.
+share_subtitles=1
+; PRUEBAS DE LA 0.7 (NUEVAS, NUNCA probadas en el juego, APAGADAS; guarda antes). Con el launcher, ponlas bajo
+; [coop] en CrimsonTogether.user.ini: el launcher reescribe este archivo.
+; 0.7 TRIALS (NEW, NEVER tried in the game, OFF; save first). With the launcher, put them under [coop] in
+; CrimsonTogether.user.ini: a Start writes this file anew.
+; Cada jugador para su pantalla: que el personaje del otro no se recargue al disparar desde la silla, y que su
+; caballo vuelva antes tras una recarga.
+; Each player for their own screen: the other's character should not reload when they shoot from the saddle, and
+; their horse should be back sooner after a reload.
+ride_fix=0
+; LOS DOS jugadores: ver al otro cuando juega con Damiane u Oongka. Puede fallar el juego.
+; BOTH players: see the other one when they play Damiane or Oongka. The game may crash.
+other_characters=0
+; Quien tira objetos: solo escribe en su CrimsonTogether.log lo que hace el juego con lo que tira; no da nada a nadie. Pone
+; dos enganches en el juego, asi que tambien puede fallar.
+; Whoever throws items away: only writes to their CrimsonTogether.log what the game does with a thrown item; gives nothing to
+; anyone. It puts two hooks into the game, so it may crash too.
+gift_log=0
+; MOCHILA (NUEVO, SIN PROBAR en el juego; guarda antes): 1 en los dos PCs = lo que va acoplado a tu amigo (puede
+; que su mochila) tambien se quita y se pone en tu pantalla. Solo se ve: no toca el inventario de nadie.
+; BAG (NEW, never tried in the game; save first): 1 on both PCs = the thing docked on your friend (maybe the
+; backpack) comes off and goes back on your screen too. Looks only: nobody's inventory is touched.
+; Con el launcher, ponlo en CrimsonTogether.user.ini. / With the launcher, put it in CrimsonTogether.user.ini.
+show_bag=0
+; SOLO EL ANFITRION (NUEVO, NUNCA probado en el juego): un enemigo que tu amigo mata o golpea deberia deslizarse
+; menos lejos. La muerte en la que sale volando muy probablemente se seguira viendo.
+; THE HOST ONLY (NEW, never tried in the game): an enemy your friend kills (or hits, not staggers) should slide less far. The flung
+; death animation will very likely remain.
+finish_push=0
+; SOLO EL INVITADO (NUEVO, NUNCA probado en el juego): lo que lanzas o empujas contra un enemigo del anfitrion
+; deberia hacerle dano.
+; THE GUEST ONLY (NEW, never tried in the game): a body or thing you throw or knock into one of the host's enemies
+; should hurt it.
+guest_hit_collision=0
+; LOS DOS jugadores (NUEVO, NUNCA probado en el juego): 1 en los dos PCs = oyes la voz de las conversaciones del
+; otro. Cada juego se engancha y envia sus voces solo si su propio ajuste es 1. Puede que no se oiga nada; puede
+; fallar el juego.
+; BOTH players (NEW, never tried in the game): 1 on both PCs = you hear the voice of each other's conversations. A
+; game is hooked and sends its voice lines only if its own setting is 1. It may stay silent; it could close the game.
+; Con el launcher, ponlo en CrimsonTogether.user.ini. / With the launcher, put it in CrimsonTogether.user.ini.
+share_voice=0
+; With share_voice: the mouth of whoever speaks their line moves on your screen too (NEW, never tried in the game;
+; it could close the game). Only the one who listens needs it. With the launcher, its box under Co-op settings (CrimsonTogether.user.ini wins).
+share_mouth=0
+
+[voice]
+; Chat de voz: tu amigo te oye solo mientras mantienes pulsada la tecla. 0 = apagado.
+; Voice chat: your friend hears you only while you hold the talk key. 0 = off.
+enabled=1
+; Tecla para hablar / Talk key: 5 = Mouse 4, 6 = Mouse 5, 20 = Caps Lock, 86 = V, 66 = B, 90 = Z
+ptt_key=5
+
+[dev]
+; El arbol del que tira el otro jugador se dobla tambien aqui (experimental)
+rope_bend=1
+; Cuerda en arboles: busca la pieza del arbol en este PC (experimental)
+rope_piece_lookup=1
+; Envia tus enemigos al invitado: Ctrl+F7 = automatico (los que luchan), Ctrl+Shift+F6 = quitar copias
+enemy_relay=1

@@ -1,0 +1,339 @@
+#include "mod/net/horse_diag.h"
+
+#include "common/load_records.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+
+#include <safetyhook.hpp>
+
+#include "mod/game/hook_head.h"
+#include "mod/game/offsets.h"
+#include "mod/game/safe_memory.h"
+#include "mod/log.h"
+#include "mod/net/enemy_relay.h"
+
+namespace cdmp::net {
+namespace {
+namespace off = game::build_4090;
+
+constexpr uint32_t kCopyHorse = 0xB010F002;
+
+struct Site {
+    uintptr_t rva;
+    uint8_t head[16];
+    const char* name;
+};
+constexpr Site kCcUpdate = {0x9CBF90, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55,
+                                       0x41, 0x56, 0x41, 0x57}, "CC update"};
+constexpr Site kCcPost = {0x9CD1C0, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57,
+                                     0x41, 0x56, 0x48, 0x83}, "CC post-update"};
+constexpr Site kRestore = {0x9D0E80, {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 0x48, 0x89, 0x50, 0x10, 0x55,
+                                      0x56, 0x57, 0x41, 0x54}, "restore actions"};
+constexpr Site kPending = {0x2691D90, {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89,
+                                       0x74, 0x24, 0x20, 0x57}, "pending actions"};
+
+SafetyHookMid g_cc_hook, g_post_hook, g_restore_hook, g_pending_hook;
+uint8_t* g_ret = nullptr;
+bool g_contain = false;
+std::atomic<uint32_t> g_watch_real{0};
+std::atomic<int> g_lines{0};
+constexpr int kMaxLines = 400;
+std::atomic<uint64_t> g_skipped{0}, g_skipped_post{0};
+uint64_t g_t0 = 0;
+
+uint64_t now_ms() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+struct Layer {
+    uintptr_t a0, a8, a10, a18, chart;
+};
+struct State {
+    uint32_t key = 0;
+    Layer layer[2]{};
+    uint8_t pending = 0;     // CC+0xA8
+    uintptr_t pending_list = 0;  // CC+0x80
+    uint8_t restore = 0xFF;  // [[CC+0x40]+0x30]
+    uint8_t current = 0;     // [[CC+0x30]+0x1B]: the layer the game reads the action of
+};
+
+bool read_key(uintptr_t cc, uint32_t& key) {
+    __try {
+        const auto actor = *reinterpret_cast<const uintptr_t*>(cc + 0x08);
+        if (!actor) return false;
+        key = *reinterpret_cast<const uint32_t*>(actor + off::kActor_Key);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool read_state(uintptr_t cc, State& s) {
+    __try {
+        for (int i = 0; i < 2; ++i) {
+            const auto l = *reinterpret_cast<const uintptr_t*>(cc + 0x88 + 8 * i);
+            if (!l) continue;
+            s.layer[i] = {*reinterpret_cast<const uintptr_t*>(l + 0x00), *reinterpret_cast<const uintptr_t*>(l + 0x08),
+                          *reinterpret_cast<const uintptr_t*>(l + 0x10), *reinterpret_cast<const uintptr_t*>(l + 0x18),
+                          *reinterpret_cast<const uintptr_t*>(l + off::kLayer_Chart)};
+        }
+        s.pending = *reinterpret_cast<const uint8_t*>(cc + 0xA8);
+        s.pending_list = *reinterpret_cast<const uintptr_t*>(cc + 0x80);
+        const auto st = *reinterpret_cast<const uintptr_t*>(cc + 0x40);
+        s.restore = st ? *reinterpret_cast<const uint8_t*>(st + 0x30) : 0xFE;
+        const auto info = *reinterpret_cast<const uintptr_t*>(cc + 0x30);
+        s.current = info ? *reinterpret_cast<const uint8_t*>(info + 0x1B) : 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void read_restore_data(uintptr_t cc, uint8_t (&raw)[0x10], uint64_t& f8) {
+    __try {
+        const auto st = *reinterpret_cast<const uintptr_t*>(cc + 0x40);
+        if (st) {
+            std::memcpy(raw, reinterpret_cast<const void*>(st + 0x30), sizeof raw);
+            f8 = *reinterpret_cast<const uint64_t*>(st + 0xF8);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+bool is_copy(uint32_t key) {
+    return key == kCopyHorse || key == load_records::kPetCopy || is_enemy_copy_key(key);
+}
+
+bool watched(uint32_t key) {
+    return is_copy(key) || (key && key == g_watch_real.load(std::memory_order_relaxed));
+}
+
+const char* who(uint32_t key) {
+    return key == kCopyHorse                  ? "COPY"
+           : key == load_records::kPetCopy    ? "PET COPY"
+           : is_enemy_copy_key(key)           ? "ENEMY COPY"
+                                              : "real";
+}
+
+// Same "shape" = same nullness of every field (pointers themselves change).
+uint32_t shape(const State& s) {
+    uint32_t v = 0;
+    for (int i = 0; i < 2; ++i) {
+        const Layer& l = s.layer[i];
+        v = v << 5 | (l.a0 != 0) | (l.a8 != 0) << 1 | (l.a10 != 0) << 2 | (l.a18 != 0) << 3 | (l.chart != 0) << 4;
+    }
+    return v << 10 | (s.pending != 0) << 9 | (s.pending_list != 0) << 8 | s.restore;
+}
+
+bool take_line() { return g_lines.fetch_add(1, std::memory_order_relaxed) < kMaxLines; }
+
+void log_state(const char* where, const State& s) {
+    if (!take_line()) return;
+    log::info("HorseDiag +{} ms {} {} 0x{:08X}: L0 a0={} a8={} cur(+10)={} play(+18)={} chart={} | "
+              "L1 cur={} play={} chart={} | pending(+A8)={} list(+80)={} restoreByte={}",
+              now_ms() - g_t0, where, who(s.key), s.key, s.layer[0].a0 != 0, s.layer[0].a8 != 0,
+              s.layer[0].a10 != 0, s.layer[0].a18 != 0, s.layer[0].chart != 0, s.layer[1].a10 != 0,
+              s.layer[1].a18 != 0, s.layer[1].chart != 0, s.pending, s.pending_list != 0, s.restore);
+}
+
+// A layer with its own chart but nothing playing: the update crashes on it.
+// Layer 1 too (enemy copy "Wolf Tracker", live test 2026-10-04), but only while
+// it is the current one: the game checks an empty layer 1 itself (port-4090.md).
+bool layer_without_action(const State& s) {
+    const auto empty = [](const Layer& l) { return l.chart && (!l.a10 || !l.a18); };
+    return empty(s.layer[0]) || (s.current != 0 && empty(s.layer[1]));
+}
+
+// Last shape seen per watched actor (2 slots: copy, real).
+std::atomic<uint32_t> g_last_shape[3] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+
+thread_local uint32_t t_last_copy = 0;
+thread_local uint64_t t_last_copy_at = 0;
+
+// Each enemy copy's action state as its CC update last saw it, for the
+// network thread (horse_diag_copy_state). Slot = net id % kSlots; the key
+// tells a slot's owner (at most 64 copies at once, net ids handed out in turn).
+constexpr size_t kSlots = 256;
+struct CopySlot {
+    std::atomic<uint32_t> key{0};
+    std::atomic<uint8_t> flags{0};  // bit 0 no action, bit 1 pending
+    std::atomic<uint64_t> at{0};
+};
+CopySlot g_copy_slots[kSlots];
+// The horse copy apart: its net id would share a slot with an enemy copy.
+std::atomic<uint8_t> g_horse_lower_ok{0};  // 1 = playing (or no chart), 0 = chart but nothing
+std::atomic<uint64_t> g_horse_lower_at{0};
+
+void note_copy_state(uint32_t key, const State& s) {
+    CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
+    const uint8_t flags = static_cast<uint8_t>((layer_without_action(s) ? 1 : 0) | (s.pending ? 2 : 0));
+    slot.flags.store(flags, std::memory_order_relaxed);
+    slot.at.store(GetTickCount64(), std::memory_order_relaxed);
+    slot.key.store(key, std::memory_order_release);
+}
+
+void on_cc_update(safetyhook::Context& ctx) {
+    uint32_t key = 0;
+    if (!read_key(ctx.rcx, key) || !watched(key)) return;
+    if (is_copy(key)) {
+        t_last_copy = key;
+        t_last_copy_at = GetTickCount64();
+    }
+    State s;
+    s.key = key;
+    if (!read_state(ctx.rcx, s)) return;
+    if (is_enemy_copy_key(key)) note_copy_state(key, s);
+    if (key == kCopyHorse) {
+        const Layer& lower = s.layer[1];
+        g_horse_lower_ok.store(!lower.chart || (lower.a10 && lower.a18) ? 1 : 0, std::memory_order_relaxed);
+        g_horse_lower_at.store(GetTickCount64(), std::memory_order_release);
+    }
+    const uint32_t sh = shape(s);
+    auto& last = g_last_shape[key == kCopyHorse ? 0 : is_enemy_copy_key(key) ? 2 : 1];
+    if (last.exchange(sh, std::memory_order_relaxed) != sh) log_state("update", s);
+    // Containment: a copy whose main layer has a chart but no current action
+    // crashed three different functions of this update (INFORME §5).
+    if (g_contain && is_copy(key) && layer_without_action(s)) {
+        g_skipped.fetch_add(1, std::memory_order_relaxed);
+        ctx.rip = reinterpret_cast<uintptr_t>(g_ret);
+    }
+}
+
+void on_cc_post(safetyhook::Context& ctx) {
+    if (!g_contain) return;
+    uint32_t key = 0;
+    if (!read_key(ctx.rcx, key) || !is_copy(key)) return;
+    State s;
+    if (!read_state(ctx.rcx, s)) return;
+    if (layer_without_action(s)) {
+        g_skipped_post.fetch_add(1, std::memory_order_relaxed);
+        ctx.rip = reinterpret_cast<uintptr_t>(g_ret);
+    }
+}
+
+void on_restore(safetyhook::Context& ctx) {
+    uint32_t key = 0;
+    if (!read_key(ctx.rcx, key) || !watched(key)) return;
+    State s;
+    s.key = key;
+    if (!read_state(ctx.rcx, s)) return;
+    log_state("RESTORE(0x9D0E80)", s);
+    // The restore data: bytes +0x30..+0x40 and the u64 at +0xF8 of [CC+0x40].
+    uint8_t raw[0x10] = {};
+    uint64_t f8 = 0;
+    read_restore_data(ctx.rcx, raw, f8);
+    if (take_line()) {
+        log::info("HorseDiag   restore data [CC+0x40]+0x30: {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} "
+                  "{:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} | +0xF8 0x{:X}",
+                  raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], raw[8], raw[9], raw[10],
+                  raw[11], raw[12], raw[13], raw[14], raw[15], f8);
+    }
+}
+
+void on_pending(safetyhook::Context& ctx) {
+    uint32_t key = 0;
+    if (!read_key(ctx.rcx, key) || !watched(key)) return;
+    State s;
+    s.key = key;
+    if (!read_state(ctx.rcx, s)) return;
+    if (s.pending) log_state("PENDING(0x2691D90)", s);
+}
+
+bool hook(const Site& site, SafetyHookMid& out, safetyhook::MidHookFn fn) {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    // 0.5.66: another mod's jump at the head no longer turns horse and enemy copies off (a player 12-09, ASCC
+    // .asi on 3850: "CC update (exe+0x9B0460) not recognised" -> "Horse and enemy copies disabled"). As in
+    // the sniffer (0.5.43), our mid hook goes on top of theirs when the rest of the head is the game's.
+    bool other_mod = false;
+    const std::string why = game::head_usable(base + site.rva, site.head, sizeof site.head, &other_mod);
+    if (!why.empty()) {
+        log::warn("HorseDiag: {} (exe+0x{:X}) not recognised: {}", site.name, site.rva, why);
+        return false;
+    }
+    if (other_mod) {
+        log::info("HorseDiag: {} (exe+0x{:X}) is already hooked by another mod (a jump at its start, the rest is "
+                  "the game's): our hook goes on top of theirs", site.name, site.rva);
+    }
+    auto h = safetyhook::MidHook::create(reinterpret_cast<void*>(base + site.rva), fn);
+    if (!h) {
+        log::warn("HorseDiag: {} hook failed", site.name);
+        return false;
+    }
+    out = std::move(*h);
+    return true;
+}
+
+}  // namespace
+
+bool horse_diag_install(bool contain) {
+    if (g_cc_hook) return true;
+    g_t0 = now_ms();
+    g_ret = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!g_ret) return false;
+    g_ret[0] = 0xC3;
+    DWORD old = 0;
+    VirtualProtect(g_ret, 16, PAGE_EXECUTE_READ, &old);
+    FlushInstructionCache(GetCurrentProcess(), g_ret, 16);
+    const bool ok = hook(kCcUpdate, g_cc_hook, on_cc_update) && hook(kRestore, g_restore_hook, on_restore) &&
+                    hook(kPending, g_pending_hook, on_pending);
+    if (!ok) {
+        g_cc_hook = {};
+        g_restore_hook = {};
+        g_pending_hook = {};
+        return false;
+    }
+    g_contain = contain && hook(kCcPost, g_post_hook, on_cc_post);
+    log::info("HorseDiag: installed (containment {})", g_contain ? "on" : "off");
+    return true;
+}
+
+bool horse_diag_copy_state(uint32_t key, CopyActionState& out) {
+    const CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
+    if (slot.key.load(std::memory_order_acquire) != key) return false;
+    const uint8_t flags = slot.flags.load(std::memory_order_relaxed);
+    out.no_action = (flags & 1) != 0;
+    out.pending = (flags & 2) != 0;
+    out.seen_at_ms = slot.at.load(std::memory_order_relaxed);
+    return slot.key.load(std::memory_order_relaxed) == key;
+}
+
+bool horse_diag_horse_lower_playing(uint64_t max_age_ms) {
+    const uint64_t at = g_horse_lower_at.load(std::memory_order_acquire);
+    if (!at || GetTickCount64() - at > max_age_ms) return false;
+    return g_horse_lower_ok.load(std::memory_order_relaxed) != 0;
+}
+
+void horse_diag_forget_copy(uint32_t key) {
+    CopySlot& slot = g_copy_slots[(key & 0xFFFFu) % kSlots];
+    uint32_t k = key;
+    slot.key.compare_exchange_strong(k, 0, std::memory_order_acq_rel);
+}
+
+uint32_t horse_diag_last_copy_here(uint64_t& at_ms) {
+    at_ms = t_last_copy_at;
+    return t_last_copy;
+}
+
+void horse_diag_watch(uint32_t key) {
+    g_watch_real = key;
+    log::info("HorseDiag: watching the copy 0x{:08X} and the real horse 0x{:08X}", kCopyHorse, key);
+}
+
+void horse_diag_tick() {
+    static uint64_t logged = 0, logged_post = 0, last = 0;
+    const uint64_t a = g_skipped.load(std::memory_order_relaxed), b = g_skipped_post.load(std::memory_order_relaxed);
+    const uint64_t t = now_ms();
+    if ((a != logged || b != logged_post) && t - last >= 2000) {
+        log::info("HorseDiag: copy's update skipped {} times (post-update {}) while it has no action", a, b);
+        logged = a;
+        logged_post = b;
+        last = t;
+    }
+}
+
+}  // namespace cdmp::net

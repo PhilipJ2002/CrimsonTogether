@@ -1,0 +1,54 @@
+<!-- The window: the owner's picture, one screen on it, title bar, footer, and at times a small window over the screen.
+     Every place is in the 1120 x 680 of the design, 0, 0 being the window's corner, also for the screens. -->
+<Window x:Class="Cdmp.Launcher.MainWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="clr-namespace:Cdmp.Launcher"
+        Title="Crimson Together" Width="1120" Height="680" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        Background="{StaticResource WindowGround}" Foreground="{StaticResource Ivory}" FontFamily="{StaticResource Body}" FontSize="16"
+        Typography.NumeralStyle="Lining" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True">
+    <!-- Its own title bar, but a window like any other to Windows: shadow, minimising, the menu of the right mouse button -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="48" ResizeBorderThickness="0" CornerRadius="0" GlassFrameThickness="0,0,0,1" UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+    <Viewbox StretchDirection="DownOnly">
+        <Grid Width="1120" Height="680" ClipToBounds="True" Background="{StaticResource WindowGround}">
+            <Image Source="{Binding [backdrop], Source={x:Static l:Art.Pieces}}" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality" />
+
+            <!-- Tab goes through the title bar first, then through the screen -->
+            <Grid x:Name="Pages" KeyboardNavigation.TabIndex="1" KeyboardNavigation.TabNavigation="Local" />
+
+            <Border Height="32" VerticalAlignment="Bottom" Background="#ED0B0B0C" BorderBrush="#221F19" BorderThickness="0,1,0,0" Padding="24,0">
+                <DockPanel>
+                    <TextBlock x:Name="ModVersion" DockPanel.Dock="Right" Style="{StaticResource Footer}" Margin="22,0,0,0" />
+                    <l:Note x:Name="GameNote" DockPanel.Dock="Right" Style="{StaticResource FooterNote}" Margin="22,0,0,0" />
+                    <l:Note x:Name="ConnectionNote" DockPanel.Dock="Right" Style="{StaticResource FooterNote}" />
+                    <TextBlock x:Name="Unofficial" Style="{StaticResource Footer}" />
+                </DockPanel>
+            </Border>
+
+            <!-- a question: everything below the title bar gets dark -->
+            <Border x:Name="Over" Margin="0,49,0,0" Background="#99000000" Visibility="Collapsed" />
+
+            <Grid Height="49" VerticalAlignment="Top" KeyboardNavigation.TabIndex="0" KeyboardNavigation.TabNavigation="Local">
+                <Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#0B0B0C" /><GradientStop Offset="1" Color="#0F0F10" /></LinearGradientBrush></Grid.Background>
+                <Rectangle Height="1" VerticalAlignment="Bottom" Fill="#2F2A21" />
+                <StackPanel Orientation="Horizontal" Height="48" Margin="16,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Top">
+                    <Ellipse Width="38" Height="38" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality">
+                        <Ellipse.Fill><ImageBrush ImageSource="{Binding [logo], Source={x:Static l:Art.Pieces}}" /></Ellipse.Fill>
+                    </Ellipse>
+                    <l:Spaced Text="Crimson Together" FontFamily="{StaticResource Head}" FontSize="18" Spacing=".05" Margin="11,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="16,0,0,0" HorizontalAlignment="Center" VerticalAlignment="Top">
+                    <RadioButton x:Name="PlayTab" Style="{StaticResource Tab}" Click="OnTab" />
+                    <RadioButton x:Name="CoopTab" Style="{StaticResource Tab}" Click="OnTab" />
+                    <RadioButton x:Name="PCTab" Style="{StaticResource Tab}" Click="OnTab" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                    <Button x:Name="MinimiseButton" Style="{StaticResource WindowButton}" Tag="M1,7.5 H13" Click="OnMinimise" />
+                    <Button x:Name="CloseButton" Style="{StaticResource CloseButton}" Tag="M1.5,1.5 L12.5,12.5 M12.5,1.5 L1.5,12.5" Click="OnClose" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Viewbox>
+</Window>

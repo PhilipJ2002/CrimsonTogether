@@ -1,0 +1,254 @@
+<!-- The page "Parts" of the picture tool: every part in every state, to be laid beside D/A/A-Parts.png. Also the examples to copy
+     from when a screen is built. -->
+<UserControl x:Class="Parts" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher;assembly=CrimsonTogether"
+             Background="{StaticResource WindowGround}" Foreground="{StaticResource Ivory}" FontFamily="{StaticResource Body}" FontSize="16"
+             Typography.NumeralStyle="Lining" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True">
+    <UserControl.Resources>
+        <!-- Header = title, Tag = the words behind it -->
+        <Style x:Key="Section" TargetType="HeaderedContentControl">
+            <Setter Property="Margin" Value="0,44,0,0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="HeaderedContentControl">
+                        <StackPanel>
+                            <Border BorderBrush="{StaticResource DullGold}" BorderThickness="0,0,0,1" Padding="0,0,0,8" Margin="0,0,0,18">
+                                <DockPanel>
+                                    <l:Spaced Text="{Binding Header, RelativeSource={RelativeSource TemplatedParent}}" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Style="{StaticResource Small14}" Margin="18,7,0,0" />
+                                </DockPanel>
+                            </Border>
+                            <ContentPresenter />
+                        </StackPanel>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Cap" TargetType="TextBlock" BasedOn="{StaticResource Small14}"><Setter Property="Margin" Value="0,0,0,7" /></Style>
+        <!-- the task rows of Problem -->
+        <Style x:Key="Task" TargetType="l:Row" BasedOn="{StaticResource {x:Type l:Row}}">
+            <Setter Property="MinHeight" Value="78" />
+            <Setter Property="Padding" Value="26,10,46,10" />
+            <Setter Property="TitleSize" Value="23" />
+            <Setter Property="NoteSize" Value="16" />
+        </Style>
+        <Style x:Key="Option" TargetType="l:Row" BasedOn="{StaticResource {x:Type l:Row}}">
+            <Setter Property="MinHeight" Value="62" />
+            <Setter Property="TitleSize" Value="18" />
+            <Setter Property="Margin" Value="0,0,0,5" />
+        </Style>
+    </UserControl.Resources>
+    <StackPanel Width="1040" Margin="0,40,0,0" HorizontalAlignment="Center">
+        <l:Spaced Text="Parts" Style="{StaticResource BigTitle}" FontSize="38" />
+        <TextBlock Text="Small pieces and states that need no screen of their own." Style="{StaticResource Text}" Margin="0,4,0,0" />
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="Buttons and rows" Tag="Gold: the one next step. Dark: a big button that is not the next step. A row that leads somewhere has a chevron.">
+            <!-- filled in the code: five states of five things -->
+            <StackPanel x:Name="States" Margin="0,0,-20,-16" />
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="Controls" Tag="Every state is also said in words or by a sign, never by colour alone.">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="240.5" /><ColumnDefinition Width="26" /><ColumnDefinition Width="240.5" /><ColumnDefinition Width="26" /><ColumnDefinition Width="240.5" /><ColumnDefinition Width="26" /><ColumnDefinition Width="240.5" /></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="26" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                <StackPanel>
+                    <TextBlock Text="Switch" Style="{StaticResource Cap}" />
+                    <CheckBox IsChecked="True" AutomationProperties.Name="Sample" Margin="0,0,0,6" HorizontalAlignment="Left" />
+                    <CheckBox AutomationProperties.Name="Sample" HorizontalAlignment="Left" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Grid.ColumnSpan="3">
+                    <TextBlock Text="One of three: the chosen one has a diamond" Style="{StaticResource Cap}" />
+                    <ListBox Style="{StaticResource Choice}" SelectedIndex="1" AutomationProperties.Name="Sample">
+                        <ListBoxItem>Normal</ListBoxItem><ListBoxItem>Tougher x1.5</ListBoxItem><ListBoxItem>Much tougher x2</ListBoxItem>
+                    </ListBox>
+                </StackPanel>
+                <StackPanel Grid.Column="6">
+                    <TextBlock Text="Drop-down, open" Style="{StaticResource Cap}" />
+                    <ComboBox SelectedIndex="0" Width="101" HorizontalAlignment="Left" AutomationProperties.Name="Sample key"><ComboBoxItem>Mouse 4</ComboBoxItem></ComboBox>
+                    <!-- its list is a window of its own, which no picture can hold: the same border and entries once more -->
+                    <Border Width="150" HorizontalAlignment="Left" Margin="0,2,0,0" Padding="0,3" Background="{StaticResource Field}" BorderBrush="{StaticResource DullGold}" BorderThickness="1">
+                        <StackPanel>
+                            <ComboBoxItem IsSelected="True">Mouse 4</ComboBoxItem><ComboBoxItem>Mouse 5</ComboBoxItem><ComboBoxItem>Caps Lock</ComboBoxItem>
+                            <ComboBoxItem>V</ComboBoxItem><ComboBoxItem>B</ComboBoxItem><ComboBoxItem>Z</ComboBoxItem>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <StackPanel Grid.Row="2">
+                    <TextBlock Text="Text field" Style="{StaticResource Cap}" />
+                    <TextBox Text="Rowan" AutomationProperties.Name="Sample" />
+                </StackPanel>
+                <StackPanel Grid.Row="2" Grid.Column="2">
+                    <TextBlock Text="With the cursor in it" Style="{StaticResource Cap}" />
+                    <TextBox Text="Rowan" l:Ui.Down="True" AutomationProperties.Name="Sample" />
+                </StackPanel>
+                <StackPanel Grid.Row="2" Grid.Column="4">
+                    <TextBlock Text="Not allowed" Style="{StaticResource Cap}" />
+                    <TextBox l:Ui.Wrong="True" AutomationProperties.Name="Sample" />
+                    <l:Note Kind="Bad" Text="Please enter a name." Style="{StaticResource State}" HorizontalContentAlignment="Left" Margin="0,6,0,0" />
+                </StackPanel>
+                <StackPanel Grid.Row="2" Grid.Column="6">
+                    <TextBlock Text="A long name: 24 letters" Style="{StaticResource Cap}" />
+                    <TextBox Text="Maximilian Ravenscroft" AutomationProperties.Name="Sample" />
+                </StackPanel>
+            </Grid>
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="The checks of the lobby" Tag="A coin with two halves: left is yours, right is your friend's.">
+            <UniformGrid Columns="6" Margin="0,0,-14,0">
+                <StackPanel Margin="0,0,14,0">
+                    <l:Sign Key="check-half" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                    <TextBlock Text="Mod" Style="{StaticResource CheckName}" />
+                    <TextBlock Text="0.6.0" Style="{StaticResource CheckValue}" />
+                    <TextBlock Text="Yours is good, your friend is not here yet." Style="{StaticResource Small14}" TextAlignment="Center" Margin="0,5,0,0" />
+                </StackPanel>
+                <StackPanel Margin="0,0,14,0">
+                    <l:Sign Key="check-full" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                    <TextBlock Text="Mod" Style="{StaticResource CheckName}" />
+                    <TextBlock Text="0.6.0" Style="{StaticResource CheckValue}" />
+                    <TextBlock Text="Both the same." Style="{StaticResource Small14}" TextAlignment="Center" Margin="0,5,0,0" />
+                </StackPanel>
+                <StackPanel Margin="0,0,14,0">
+                    <l:Sign Key="check-bad" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                    <TextBlock Text="Mod" Style="{StaticResource CheckName}" />
+                    <TextBlock Text="Not the same" Style="{StaticResource CheckValue}" Foreground="{StaticResource Warm}" />
+                    <TextBlock Text="You cannot start." Style="{StaticResource Small14}" TextAlignment="Center" Margin="0,5,0,0" />
+                </StackPanel>
+                <StackPanel Margin="0,0,14,0">
+                    <l:Sign Key="check-half" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                    <TextBlock Text="Quests" Style="{StaticResource CheckName}" />
+                    <TextBlock Text="Only you" Style="{StaticResource CheckValue}" Foreground="{StaticResource PaleGold}" />
+                    <TextBlock Text="Allowed. Nothing is shared." Style="{StaticResource Small14}" TextAlignment="Center" Margin="0,5,0,0" />
+                </StackPanel>
+                <StackPanel Margin="0,0,14,0">
+                    <l:Sign Key="check-full" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                    <TextBlock Text="Quests" Style="{StaticResource CheckName}" />
+                    <TextBlock Text="Shared" Style="{StaticResource CheckValue}" Foreground="{StaticResource PaleGold}" />
+                    <TextBlock Text="Both turned it on." Style="{StaticResource Small14}" TextAlignment="Center" Margin="0,5,0,0" />
+                </StackPanel>
+                <StackPanel Margin="0,0,14,0">
+                    <l:Sign Key="check-half" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                    <TextBlock Text="Enemies" Style="{StaticResource CheckName}" />
+                    <TextBlock Text="You: Tougher" Style="{StaticResource CheckValue}" Foreground="{StaticResource PaleGold}" />
+                    <TextBlock Text="Friend: Normal. Allowed." Style="{StaticResource Small14}" TextAlignment="Center" Margin="0,5,0,0" />
+                </StackPanel>
+            </UniformGrid>
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="Medallions" Tag="You are always on the left. Who hosts is the sun, who joins is the moon, on both PCs.">
+            <UniformGrid Columns="4" Margin="0,0,-20,0">
+                <Canvas Width="245" Height="196" HorizontalAlignment="Left">
+                    <l:Medallion Kind="Host" Canvas.Left="122.5" Canvas.Top="86.5"><l:Medallion.LayoutTransform><ScaleTransform ScaleX=".6667" ScaleY=".6667" /></l:Medallion.LayoutTransform></l:Medallion>
+                    <TextBlock Text="Hosts" Style="{StaticResource Small14}" Width="245" TextAlignment="Center" Canvas.Top="177" />
+                </Canvas>
+                <Canvas Width="245" Height="196" HorizontalAlignment="Left">
+                    <l:Medallion Kind="Join" Canvas.Left="122.5" Canvas.Top="86.5"><l:Medallion.LayoutTransform><ScaleTransform ScaleX=".6667" ScaleY=".6667" /></l:Medallion.LayoutTransform></l:Medallion>
+                    <TextBlock Text="Joins" Style="{StaticResource Small14}" Width="245" TextAlignment="Center" Canvas.Top="177" />
+                </Canvas>
+                <Canvas Width="245" Height="196" HorizontalAlignment="Left">
+                    <l:Medallion Empty="True" Canvas.Left="122.5" Canvas.Top="86.5"><l:Medallion.LayoutTransform><ScaleTransform ScaleX=".6667" ScaleY=".6667" /></l:Medallion.LayoutTransform></l:Medallion>
+                    <TextBlock Text="Nobody here yet" Style="{StaticResource Small14}" Width="245" TextAlignment="Center" Canvas.Top="177" />
+                </Canvas>
+                <StackPanel MinHeight="190" Margin="0,0,20,0" VerticalAlignment="Center">
+                    <TextBlock Text="What stands under a name" Style="{StaticResource Small14}" />
+                    <l:Note Kind="Wait" Text="Not ready yet" Style="{StaticResource State}" HorizontalContentAlignment="Left" Margin="0,12,0,0" />
+                    <l:Note Kind="Good" Text="Ready" Style="{StaticResource State}" HorizontalContentAlignment="Left" Margin="0,12,0,0" />
+                    <l:Note Kind="Wait" Text="Game is starting" Style="{StaticResource State}" HorizontalContentAlignment="Left" Margin="0,12,0,0" />
+                    <l:Note Kind="Good" Text="In the game" Style="{StaticResource State}" HorizontalContentAlignment="Left" Margin="0,12,0,0" />
+                    <TextBlock Text="Maximilian Ravenscroft" Style="{StaticResource Name}" Width="210" HorizontalAlignment="Left" Margin="0,9,0,0" />
+                </StackPanel>
+            </UniformGrid>
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="Questions and small windows" Tag="In the middle of the launcher, which is darkened to 40%. Esc is the left answer, Enter is the gold one.">
+            <StackPanel x:Name="Questions" HorizontalAlignment="Left" />
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="News in the lobby" Tag="One line at the place below the button. It stays until it is no longer true, or for 8 seconds when it only tells what happened.">
+            <UniformGrid Columns="2" Margin="0,0,-10,-10">
+                <l:Note Margin="0,0,10,10" Text="Mika left the lobby. Your code still works." />
+                <l:Note Margin="0,0,10,10" Text="Mika stopped the countdown." />
+                <l:Note Margin="0,0,10,10" Kind="Wait" Text="The connection is gone. Trying again." />
+                <l:Note Margin="0,0,10,10" Text="Your enemies are Tougher, Mika has Normal."><Button Content="Send mine to Mika" /></l:Note>
+                <l:Note Margin="0,0,10,10" Text="Rowan has Tougher enemies, you have Normal."><Button Content="Take it over" /></l:Note>
+                <l:Note Margin="0,0,10,10" Kind="Good" Text="Quests are shared. Both saves are backed up first." />
+                <l:Note Margin="0,0,10,10" Kind="Bad" Text="Somebody else tried your code. A lobby holds two players."><Button Content="New code" /></l:Note>
+                <l:Note Margin="0,0,10,10" Text="Your friend has to press ready again after a change." />
+            </UniformGrid>
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="Other reasons why you cannot start" Tag="They stand in the same rows as on the Problem screen. The gold row is always the one where you can do something.">
+            <StackPanel>
+                <l:Row Style="{StaticResource Task}" l:Ui.Ground="ground-brass-1040x78-110" Gold="True" Sign="sign-moon" Title="Mika's mod is another build." Note="Both say 0.6.0, but they are not the same. Send Mika your launcher file.">
+                    <Button Style="{StaticResource Dark}" l:Ui.Ground="ground-ink-200x50-111" MinWidth="200" MinHeight="50" Padding="24,0" FontSize="20" Content="Show the file" />
+                </l:Row>
+                <l:Row Style="{StaticResource Task}" l:Ui.Ground="ground-brass-1040x78-112" Gold="True" Sign="sign-sun" Title="Your game is older." Note="Let Steam update Crimson Desert, then come back here. Mika waits in the lobby." Margin="0,6">
+                    <Button Style="{StaticResource Dark}" l:Ui.Ground="ground-ink-200x50-113" MinWidth="200" MinHeight="50" Padding="24,0" FontSize="20" Content="Open Steam" />
+                </l:Row>
+                <l:Row Style="{StaticResource Task}" l:Ui.Ground="ground-rest-1040x78-114" Sign="sign-moon" Title="Mika's game is older." Note="Steam has to update it on that PC. You have nothing to do.">
+                    <l:Note Style="{StaticResource State}" Kind="Wait" Text="Waiting for Mika" />
+                </l:Row>
+            </StackPanel>
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="Joining: the field in its other states" Tag="Capital or small letters, with or without lines: all are accepted. O counts as 0, I and L count as 1.">
+            <UniformGrid x:Name="Fields" Columns="2" Margin="0,0,-40,0" />
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="The code row" Tag="Copy invite says &quot;Copied&quot; for 2 seconds. New code asks first, in the same row.">
+            <StackPanel>
+                <l:Row l:Ui.Ground="ground-rest-1010x64-35" MinHeight="64" Padding="30,0,44,0">
+                    <l:Row.Note>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Your code, the same as last time" Style="{StaticResource Text}" VerticalAlignment="Center" />
+                            <l:Spaced Text="4K7Q-M2XP-9TBD-3RNW" Style="{StaticResource Code}" Margin="22,0,0,0" />
+                        </StackPanel>
+                    </l:Row.Note>
+                    <StackPanel Orientation="Horizontal"><Button Content="New code" /><Button Content="Copy invite" Margin="14,0,0,0" /></StackPanel>
+                </l:Row>
+                <l:Row l:Ui.Ground="ground-brass-1010x64-36" Gold="True" MinHeight="64" Padding="30,0,44,0" TitleSize="21" Title="Mika's old code stops working." Margin="0,8,0,0">
+                    <StackPanel Orientation="Horizontal"><Button Content="Make a new code" /><Button Content="Keep it" Margin="16,0,0,0" /></StackPanel>
+                </l:Row>
+            </StackPanel>
+        </HeaderedContentControl>
+
+        <HeaderedContentControl Style="{StaticResource Section}" Header="This PC: other states" Tag="In the same rows as on the page.">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="504" /><ColumnDefinition Width="32" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <l:Row Style="{StaticResource Option}" l:Ui.Ground="ground-rest-508x62-120" Title="Mod 0.6.0" Note="The mod is off. You play alone."><Button Content="Turn it on" /></l:Row>
+                    <l:Row Style="{StaticResource Option}" l:Ui.Ground="ground-rest-508x62-121" Title="Mod" Note="An older one is in the game. Start replaces it."><Button Content="Turn off" /></l:Row>
+                    <l:Row Style="{StaticResource Option}" l:Ui.Ground="ground-rest-508x62-122" Title="Game folder">
+                        <l:Row.Note><l:Note Style="{StaticResource State}" FontSize="15" Kind="Bad" Text="The game is not in this folder." HorizontalContentAlignment="Left" /></l:Row.Note>
+                        <Button Content="Change" />
+                    </l:Row>
+                    <l:Row Style="{StaticResource Option}" l:Ui.Ground="ground-rest-508x62-123" Title="Other mods" Note="Found: winmm.dll of another mod. It blocks this one."><Button Content="Show it" /></l:Row>
+                </StackPanel>
+            </Grid>
+        </HeaderedContentControl>
+        <HeaderedContentControl Style="{StaticResource Section}" Header="Not on the design's page" Tag="Taken from its screens: the rows of Home and HomeFirst, a place that waits, links, the way back.">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="600" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                <StackPanel Width="560" HorizontalAlignment="Left">
+                    <l:RowButton l:Ui.Ground="ground-brass-560x104-31" Gold="True" MinHeight="104" TitleSize="30" NoteSize="17" Chevron="35" Title="Open the lobby" Note="You host, as last time. Mika needs no new code." />
+                    <l:RowButton MinHeight="72" Margin="0,6,0,0" Title="Join a friend instead" Note="Your friend hosts and gives you a code." />
+                    <l:RowButton l:Ui.Ground="ground-rest-560x46-37" MinHeight="46" Padding="30,6,52,6" Margin="0,6,0,0" Chevron="16" Note="Tougher enemies. Quests not shared. Voice chat on." />
+                    <l:RowButton l:Ui.Ground="ground-brass-560x92-41" Gold="True" MinHeight="92" Padding="24,9,50,9" Margin="0,6,0,0" TitleSize="27" NoteSize="17" Chevron="31" Sign="sign-sun" SignSize="58" Title="Host a game" Note="You get a code to send to your friend." />
+                </StackPanel>
+                <StackPanel Grid.Column="1">
+                    <ContentControl Style="{StaticResource Quiet}" Content="Waiting for Mika" HorizontalAlignment="Left" />
+                    <Button Style="{StaticResource Go}" l:Ui.Ground="ground-go-380x74-41" MinWidth="380" MinHeight="74" FontSize="30" Content="Start together" HorizontalAlignment="Left" Margin="0,12,0,0" />
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Style="{StaticResource Text}" Text="Mika has an old launcher?" VerticalAlignment="Center" />
+                        <Button Style="{StaticResource Link}" Content="Start without them in the lobby" Margin="12,0,0,0" />
+                    </StackPanel>
+                    <Button Style="{StaticResource HelpLine}" Content="Make a diagnose zip" Width="300" HorizontalAlignment="Left" />
+                    <Grid Height="110" Width="300" HorizontalAlignment="Left"><Button Style="{StaticResource WayBack}" Content="Leave the lobby" /></Grid>
+                </StackPanel>
+            </Grid>
+        </HeaderedContentControl>
+        <!-- The footer in its three states: the pictures Home, NoLink, GameMissing. -->
+    </StackPanel>
+</UserControl>

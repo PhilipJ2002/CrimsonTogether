@@ -1,0 +1,20 @@
+<UserControl x:Class="Cdmp.Launcher.Screens.Playing" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher"
+             xmlns:s="clr-namespace:Cdmp.Launcher.Screens">
+    <Canvas>
+        <l:Figure x:Name="Both" State="Playing" />
+        <s:Player x:Name="MyWords" Canvas.Left="156" Canvas.Top="296" Width="300" HorizontalContentAlignment="Right" />
+        <s:Player x:Name="YourWords" Friend="True" Canvas.Left="664" Canvas.Top="296" Width="300" HorizontalContentAlignment="Left" />
+        <l:Spaced x:Name="Title" Style="{StaticResource PlayingTitle}" Canvas.Top="376" Width="1120" TextAlignment="Center" />
+        <TextBlock Text="You see each other once both are in the world." Style="{StaticResource Text18}" Foreground="{StaticResource Ivory}" Canvas.Top="426" Width="1120" TextAlignment="Center" />
+        <TextBlock Text="This window can stay open. When you close the game, you are back in the lobby." Style="{StaticResource Text}" Canvas.Top="456" Width="1120" TextAlignment="Center" />
+        <Grid Canvas.Top="484" Width="1120">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <TextBlock Text="Something wrong?" Style="{StaticResource Text}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <Button Style="{StaticResource Link}" Content="Make a diagnose zip" Click="OnZip" />
+            </StackPanel>
+        </Grid>
+    </Canvas>
+</UserControl>
