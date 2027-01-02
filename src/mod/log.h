@@ -1,0 +1,32 @@
+#pragma once
+// Tiny thread-safe file logger. Every line is handed to Windows at once so the
+// log survives a game crash, which is exactly when we need it most; only
+// errors are forced to disk (the last lines before the whole PC stops may be missing).
+
+#include <format>
+#include <string>
+#include <string_view>
+
+namespace cdmp::log {
+
+enum class Level { Debug, Info, Warn, Error };
+
+// Opens a new log; the previous ones become <name>.1<ext> ... <name>.5<ext>.
+bool open(const std::wstring& path);
+void close();
+void write(Level level, std::string_view text);
+
+template <class... Args>
+void info(std::format_string<Args...> fmt, Args&&... args) {
+    write(Level::Info, std::format(fmt, std::forward<Args>(args)...));
+}
+template <class... Args>
+void warn(std::format_string<Args...> fmt, Args&&... args) {
+    write(Level::Warn, std::format(fmt, std::forward<Args>(args)...));
+}
+template <class... Args>
+void error(std::format_string<Args...> fmt, Args&&... args) {
+    write(Level::Error, std::format(fmt, std::forward<Args>(args)...));
+}
+
+}  // namespace cdmp::log

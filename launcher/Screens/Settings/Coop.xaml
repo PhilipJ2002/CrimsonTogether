@@ -1,0 +1,86 @@
+<UserControl x:Class="Cdmp.Launcher.Screens.Coop" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher" xmlns:s="clr-namespace:Cdmp.Launcher.Screens">
+    <UserControl.Resources>
+        <Style x:Key="Fact" TargetType="TextBlock" BasedOn="{StaticResource Text}"><Setter Property="LineHeight" Value="20.8" /></Style>
+        <!-- flatter than elsewhere: seven rows have to end above the bottom strip -->
+        <Style TargetType="l:Row" BasedOn="{StaticResource {x:Type l:Row}}"><Setter Property="Padding" Value="26,4,40,4" /></Style>
+        <Style TargetType="Bold"><Setter Property="Foreground" Value="{StaticResource Ivory}" /></Style>
+        <Style TargetType="Border"><Setter Property="BorderBrush" Value="{StaticResource Line}" /><Setter Property="BorderThickness" Value="0,1,0,0" /><Setter Property="Padding" Value="0,8" /></Style>
+    </UserControl.Resources>
+    <Canvas>
+        <l:InkPanel x:Name="Ink" Key="ink-CoopNoLobby" />
+        <StackPanel Canvas.Left="56" Canvas.Top="66" Orientation="Horizontal">
+            <l:Spaced Style="{StaticResource PageTitle}" Text="Co-op settings" />
+            <TextBlock Style="{StaticResource Text}" Text="Changes count from the next start. The last four are untried: back up saves." Margin="18,14,0,0" />
+        </StackPanel>
+
+        <!-- Any switch saves. Not by its click: a screen reader turns it without one. -->
+        <StackPanel Canvas.Left="40" Canvas.Top="112" Width="640" Binding.SourceUpdated="OnSwitch">
+            <l:Row x:Name="Quests" l:Ui.Ground="ground-brass-640x70-70" Gold="True" MinHeight="58" Title="Share quests and boss fights">
+                <StackPanel Orientation="Horizontal">
+                    <CheckBox x:Name="ShareStory" IsChecked="{Binding Settings.ShareStory, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Share quests and boss fights" />
+                    <!-- it points at the explanation on the right -->
+                    <l:Sign Key="chevron-back" Colour="{StaticResource PaleGold}" Margin="12,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+            </l:Row>
+            <l:Row l:Ui.Ground="ground-rest-640x88-71" MinHeight="76" Margin="0,4,0,0" Title="Enemies you fight together">
+                <TextBlock x:Name="TheirEnemies" Style="{StaticResource RowNote}" />
+                <l:Row.Below>
+                    <ListBox x:Name="Enemies" Style="{StaticResource Choice}" SelectionChanged="OnEnemies" AutomationProperties.Name="Enemies you fight together" />
+                </l:Row.Below>
+            </l:Row>
+            <l:Row l:Ui.Ground="ground-rest-640x62-72" MinHeight="54" Margin="0,4,0,0" Title="Voice chat" Note="Hold the key to talk. Uses your Steam microphone.">
+                <StackPanel Orientation="Horizontal">
+                    <ComboBox x:Name="VoiceKey" Width="109" SelectionChanged="OnVoiceKey" AutomationProperties.Name="Talk key" />
+                    <CheckBox x:Name="Voice" IsChecked="{Binding Settings.Voice, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Voice chat" Margin="12,0,0,0" />
+                </StackPanel>
+            </l:Row>
+            <l:Row l:Ui.Ground="ground-rest-640x52-73" MinHeight="44" Margin="0,4,0,0" Title="Revive your partner">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Style="{StaticResource RowNote}" Text="Hold E, or A / cross on a controller" />
+                    <CheckBox x:Name="PartnerRevive" IsChecked="{Binding Settings.PartnerRevive, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Revive your partner" Margin="12,0,0,0" />
+                </StackPanel>
+            </l:Row>
+            <l:Row l:Ui.Ground="ground-rest-640x52-74" MinHeight="44" Margin="0,4,0,0" Title="Menus do not pause the world">
+                <CheckBox x:Name="NoMenuPause" IsChecked="{Binding Settings.NoMenuPause, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Menus do not pause the world" />
+            </l:Row>
+            <l:Row l:Ui.Ground="ground-rest-640x52-75" MinHeight="44" Margin="0,4,0,0" Title="Show the other player's horse">
+                <CheckBox x:Name="HorseCopy" IsChecked="{Binding Settings.HorseCopy, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Show the other player's horse" />
+            </l:Row>
+            <!-- the untried ones, two by two: one line of note each, there is no more room -->
+            <UniformGrid Columns="2" Margin="0,4,0,0">
+                <l:Row l:Ui.Ground="ground-rest-508x62-120" Padding="20,3" MinHeight="48" Margin="0,0,2,0" Title="Host's villagers" Note="Only the joiner's counts.">
+                    <CheckBox x:Name="Villagers" IsChecked="{Binding Settings.Villagers, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Host's villagers, experimental" />
+                </l:Row>
+                <l:Row l:Ui.Ground="ground-rest-508x62-121" Padding="20,3" MinHeight="48" Margin="2,0,0,0" Title="Your friend's pet" Note="You both turn it on.">
+                    <CheckBox x:Name="ShowPet" IsChecked="{Binding Settings.ShowPet, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Your friend's pet, experimental" />
+                </l:Row>
+                <l:Row l:Ui.Ground="ground-rest-508x62-121" Padding="20,3" MinHeight="48" Margin="0,4,2,0" Title="Their conversations" Note="Hear them. You both need it.">
+                    <CheckBox x:Name="Voices" IsChecked="{Binding Settings.Voices, NotifyOnSourceUpdated=True}" AutomationProperties.Name="Hear your friend's conversations, experimental" />
+                </l:Row>
+                <l:Row l:Ui.Ground="ground-rest-508x62-120" Padding="20,3" MinHeight="48" Margin="2,4,0,0" Title="New in 0.7" Note="If the game crashes, turn off.">
+                    <CheckBox x:Name="Trials" IsChecked="{Binding Settings.Trials, NotifyOnSourceUpdated=True}" AutomationProperties.Name="New things in 0.7, experimental" />
+                </l:Row>
+            </UniformGrid>
+        </StackPanel>
+
+        <Rectangle Canvas.Left="702" Canvas.Top="132" Width="1" Height="392" Fill="{StaticResource Gold}" Opacity=".5" />
+        <l:Sign x:Name="Mine" Canvas.Left="717" Canvas.Top="131" />
+        <l:Sign x:Name="Theirs" Canvas.Left="1017" Canvas.Top="131" />
+        <l:CheckLine x:Name="MyLine" Width="86" Canvas.Left="788" Canvas.Top="160" />
+        <l:CheckLine x:Name="TheirLine" Width="86" Canvas.Left="918" Canvas.Top="160" />
+        <l:Sign x:Name="Coin" Canvas.Left="874" Canvas.Top="138" />
+        <StackPanel Canvas.Left="716" Canvas.Top="202" Width="360">
+            <l:Spaced Style="{StaticResource SectionTitle}" Text="One story for both of you" Margin="0,0,0,10" />
+            <Border><TextBlock Style="{StaticResource Fact}"><Bold>Both turn it on.</Bold><LineBreak />With only one, nothing is shared.</TextBlock></Border>
+            <Border><TextBlock Style="{StaticResource Fact}"><Bold>It changes your own save.</Bold><LineBreak />Your friend's progress goes into it.</TextBlock></Border>
+            <Border><TextBlock Style="{StaticResource Fact}"><Bold>Who hosts?</Bold><LineBreak />The one who is less far in the story.</TextBlock></Border>
+            <Border><TextBlock Style="{StaticResource Fact}"><Bold>Both saves are backed up.</Bold><LineBreak />It happens by itself before sharing starts.</TextBlock></Border>
+            <TextBlock Style="{StaticResource Text}" Foreground="{StaticResource PaleGold}" Text="New and hardly tested. Try it first on a save you can lose." Margin="0,6,0,0" />
+        </StackPanel>
+
+        <s:Strip x:Name="Bottom" Canvas.Left="40" Canvas.Top="566" />
+    </Canvas>
+</UserControl>

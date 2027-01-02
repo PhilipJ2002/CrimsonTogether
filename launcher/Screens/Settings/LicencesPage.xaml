@@ -1,0 +1,28 @@
+<UserControl x:Class="Cdmp.Launcher.Screens.LicencesPage" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:Cdmp.Launcher">
+    <Canvas>
+        <l:InkPanel Key="ink-CoopNoLobby" />
+        <l:Spaced Canvas.Left="56" Canvas.Top="66" Style="{StaticResource PageTitle}" Text="Licences" />
+        <StackPanel Canvas.Left="56" Canvas.Top="118" Width="420">
+            <Image Width="250" Height="250" Source="{Binding [logo], Source={x:Static l:Art.Pieces}}" RenderOptions.BitmapScalingMode="HighQuality" />
+            <l:Spaced Style="{StaticResource SectionTitle}" FontSize="25" Text="Crimson Together" HorizontalAlignment="Center" Margin="0,10,0,0" />
+            <TextBlock x:Name="Versions" Style="{StaticResource Small14}" TextAlignment="Center" Margin="0,0,0,8" />
+            <!-- The only place that names them: the GPL asks for it. As in README.md and CREDITS.md. -->
+            <TextBlock Style="{StaticResource Text}" TextAlignment="Center" LineHeight="20">
+                Made from Crimson Desert Multiplayer:<LineBreak />
+                original work Copyright (C) 2026 ByJunter,<LineBreak />
+                changes Copyright (C) 2026 BreakNeck LLC, itschaoticdev,<LineBreak />
+                and changed again for Crimson Together.<LineBreak />
+                Free software, without any warranty.</TextBlock>
+        </StackPanel>
+        <ListBox x:Name="Which" Canvas.Left="516" Canvas.Top="124" Style="{StaticResource Choice}" SelectionChanged="OnWhich" AutomationProperties.Name="Licence">
+            <ListBoxItem>The mod and this launcher</ListBoxItem>
+            <ListBoxItem>The two fonts</ListBoxItem>
+            <ListBoxItem>Everything built in</ListBoxItem>
+        </ListBox>
+        <TextBox x:Name="Words" Canvas.Left="516" Canvas.Top="180" Width="560" Height="344" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontSize="16" AutomationProperties.Name="Text of the licence" />
+        <Button Canvas.Left="880" Canvas.Top="566" Style="{StaticResource Go}" l:Ui.Ground="ground-go-200x54-51" MinWidth="200" MinHeight="54" FontSize="21" Content="Back" IsCancel="True" Click="OnBack" />
+    </Canvas>
+</UserControl>

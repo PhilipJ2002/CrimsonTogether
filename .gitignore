@@ -1,0 +1,30 @@
+build/
+out/
+.vs/
+.vscode/
+.claude/
+*.user
+
+# Local only: save backups, a cloned reference repo (no license), downloads
+backups/
+reference/
+third_party/**/*.zip
+
+# Packages (publish the zips as GitHub releases, never in the repo)
+dist/
+*.zip
+
+# Logs, packet captures and files the mod writes next to the game
+*.log
+*.pdb
+captures/
+CrimsonTogether_packets_*
+CrimsonTogether_learnt.txt
+
+# launcher
+launcher/bin/
+launcher/obj/
+launcher.tests/bin/
+launcher.tests/obj/
+dist/
+__pycache__/

@@ -1,0 +1,263 @@
+#pragma once
+// Co-op glue between the network session and the game: sends the local
+// player's game events (local_capture.h) and spawn data to the other player,
+// and drives the other player's character (remote_puppet.h) from theirs.
+// Lives on the network thread (run_network in mod.cpp).
+
+#include <atomic>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "common/client_session.h"
+#include "common/clock_mapper.h"
+#include "common/log_mark.h"
+#include "common/peer_loading.h"
+#include "common/playout_delay.h"
+#include "common/protocol.h"
+#include "common/quick_chat.h"
+#include "common/revive.h"
+#include "common/share_gate.h"
+#include "common/minigames.h"
+
+namespace cdmp::net {
+
+// Called once the sniffer (injection) is installed and the puppet is set up.
+void coop_set_ready();
+
+class CoopLink {
+public:
+    // offset_m: sideways offset of the other player's copy. Alone on
+    // cdmp_peer (your own copy comes back) and with offset 0, kEchoOffset is
+    // used instead so the copy does not keep pushing you.
+    static constexpr float kEchoOffset = 2.5f;
+    CoopLink(ClientSession& session, uint32_t delay_ms, float offset_m, bool map_pin);
+    ~CoopLink();
+    CoopLink(const CoopLink&) = delete;
+    CoopLink& operator=(const CoopLink&) = delete;
+
+    // Every network loop. `local_pos` is set while the local player is in
+    // the world (nothing is spawned or announced otherwise).
+    void update(const std::optional<proto::Vec3>& local_pos, const proto::Quat& local_rot,
+                uint32_t now_ms);
+
+    std::string describe() const;
+
+    // A numbered mark with the time of day in both players' logs, each with what its own game sees (log_mark.h).
+    void make_mark(uint32_t now_ms);
+
+    // With a real other player (Steam), each side only accepts what the other
+    // role sends: the host never takes enemy copies or hits on itself from its
+    // guest, the guest never takes hits on its own enemies. Off on cdmp_peer
+    // (this PC talking to itself, where one game plays both roles).
+    void set_strict_roles(bool strict) { strict_roles_ = strict; }
+
+    // Phase 1 (docs/PHASE1_ROBUST.md). The playout delay adapts between
+    // floor_ms and the constructor's delay_ms (playout_delay.h).
+    void set_delay_floor(uint32_t floor_ms) { delay_.configure(floor_ms, delay_cap_); }
+    void set_quick_chat(bool on) { quick_chat_ = on; }
+    void set_partner_revive(bool on) { revive_on_ = on; }
+    void set_voice(class VoiceChat* v) { voice_ = v; }
+    // The session's normal timeout; raised while the other player loads (peer_loading.h).
+    void set_base_timeout(uint32_t ms) { peer_load_.set_base_timeout(ms); }
+    // [coop] save_backup: copy the save folder at the first connection of this game session.
+    void set_save_backup(bool on) { save_backup_ = on; }
+    // [coop] share_story: our box for quests and boss fights (share_gate.h).
+    void set_share_story(bool on) { share_.mine = on; }
+    // The other player's name while their game loads ("" otherwise), for the overlay.
+    std::string peer_loading_name() const { return peer_load_.peer_loading() ? partner_ : std::string(); }
+    uint32_t playout_delay_ms() const { return delay_ms_; }
+    // Stamina (minigames.h Type::Stamina): ours from the HUD loop (0..1), theirs for the name tag (-1 = unknown).
+    void note_own_stamina(float fraction) {
+        own_stamina_pct_ = fraction >= 0.0f ? static_cast<int>(std::lround(std::min(fraction, 1.0f) * 100.0f)) : -1;
+    }
+    float partner_stamina() const {
+        const int p = partner_stamina_pct_.load();
+        return p < 0 ? -1.0f : p / 100.0f;
+    }
+
+private:
+    bool accepts(proto::EventKind kind) const;
+    bool accepts(proto::RelKind kind) const;
+    bool strict_roles_ = false;
+    uint64_t refused_by_role_ = 0;
+    std::deque<uint32_t> spawns_in_;  // when the other player's character came lately
+    void on_event(const proto::GameEvent& ev, uint32_t now_ms);
+    void on_reliable(const ReliableChannel::Message& msg, uint32_t now_ms);
+    void deliver_ordered(proto::RelKind kind, std::vector<uint8_t> payload);
+    void sync_partner(uint32_t now_ms);
+    void remove_puppet(uint32_t now_ms);
+    void forget_partner(uint32_t now_ms);
+    void drop_shared_world(uint32_t now_ms, bool restore);
+    void tell_place(uint32_t now_ms);
+    void update_apart(uint32_t now_ms);
+    void update_map_pin(bool connected, uint32_t now_ms);
+    void update_enemy_zone(bool linked, const std::optional<proto::Vec3>& local_pos, uint32_t now_ms);
+    void on_enemy_zone(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    std::deque<uint32_t> zone_msgs_in_;  // when the other side's EnemyZone messages came lately
+    uint64_t zone_refused_ = 0;
+
+    ClientSession& session_;
+    uint32_t delay_ms_;  // the playout delay in use now (adaptive)
+    uint32_t delay_cap_;
+    PlayoutDelay delay_;
+    PeerLoadWatch peer_load_;
+    bool loading_sent_ = false;   // what we last told the other player about our loading screen
+    // In which area each of us is (peer_loading.h). Apart: only talk, quest steps on their way, items
+    // and a boss fight of our own go on.
+    PlayerPlace place_told_, their_place_;
+    uint32_t place_told_ms_ = 0;
+    uint32_t area_ = 0, area_ms_ = 0;  // what our game last called ours, and since when
+    bool apart_ = false;
+    bool same_world() const { return local_in_world_ && !apart_; }
+    uint64_t last_received_ = 0;  // session datagrams seen (their traffic, for peer_load_)
+    uint32_t timeout_set_ = 0;    // the session timeout we last set
+    bool save_backup_ = false;
+    float offset_m_;
+    bool local_in_world_ = false;     // debounced: a missing read for <500 ms does not count
+    uint32_t local_seen_ms_ = 0;       // last update with our position
+    std::string partner_;  // who the relay says is on the other side
+    uint32_t epoch_ = 0;   // session epoch the partner state belongs to (0 = not connected)
+
+    std::mutex outbox_mutex_;  // filled on the sniffer's writer thread
+    std::vector<proto::GameEvent> outbox_;
+    uint64_t outbox_dropped_ = 0;
+    uint64_t outbox_dropped_reliable_ = 0;  // equipment / reliable relay among them
+
+    uint32_t announced_generation_ = 0;  // template generation we sent as Spawn
+    uint32_t seen_generation_ = 0;       // latest template generation and since when
+    uint32_t seen_generation_ms_ = 0;
+    uint32_t last_spawn_sent_ = 0;       // its SpawnInfo.generation
+    uint32_t announced_horse_ = 0;       // the horse that Spawn carried (0 = none)
+    uint32_t announced_pet_ = 0;         // the pet sent since that Spawn (0 = none)
+    uint32_t pet_sent_ms_ = 0;
+
+    std::optional<proto::SpawnInfo> remote_spawn_;  // waiting to be loaded
+    std::optional<proto::SpawnInfo> last_spawn_;    // latest received, to reload after a pause
+    uint32_t remote_generation_ = 0;                // loaded one
+    uint32_t spawn_not_before_ms_ = 0;
+    // The relay keeps answering pings when the other player is gone, so their
+    // absence shows as silence: no events and no states.
+    uint32_t last_remote_ms_ = 0;
+    uint64_t last_remote_states_ = 0;
+    bool remote_silent_ = false;
+    // The game drops remote characters on its own loading screens: watch that
+    // the copy still exists and reload it when it vanished.
+    uint32_t spawned_at_ms_ = 0;
+    uint32_t missing_since_ms_ = 0;
+    // 0.5.89 (common/copy_retry.h): loads in a row that never appeared, whether the
+    // current load was seen, the earliest next load after those, and our notice.
+    int copy_failures_ = 0;
+    bool copy_seen_ = false;
+    uint32_t copy_wait_until_ms_ = 0;
+    bool copy_notice_ = false;
+    bool copy_diag_done_ = false;      // 0.5.91: key-context diagnostic logged this session
+
+    // Equipment and state relays go reliably but the channel does not keep
+    // order (a resent ApplyBuff could land after its Unapply), so they carry
+    // a u32 sequence number and are delivered in order.
+    uint32_t ordered_out_ = 0;
+    uint32_t ordered_in_ = 0;
+    std::map<uint32_t, std::pair<proto::RelKind, std::vector<uint8_t>>> ordered_held_;
+
+    // Quick chat and pings (quick_chat.h, 0.5.69).
+    void update_quick_chat(bool connected, uint32_t now_ms);
+    void on_chat(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    void on_subtitle(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    std::string out_of_earshot() const;
+    bool quick_chat_ = true;
+    uint32_t chat_keys_down_ = 0;   // bit per hotkey, for edges
+    uint32_t chat_sent_ms_ = 0;     // last send (no flood: 1 per 750 ms)
+    uint32_t ping_owner_ = 0;       // our player key the ping pin hangs on (0 = none shown)
+    uint32_t ping_ms_ = 0;
+    // Race to the pin (0.5.70): the finish is the last ping from either side.
+    proto::Vec3 last_ping_{};
+    uint32_t last_ping_ms_ = 0;
+    quick_chat::Race race_;
+    uint32_t race_shown_ms_ = 0;
+    int race_count_shown_ = -1;
+    uint32_t race_pos_ms_ = 0;
+    void update_race(uint32_t now_ms);
+    // Revive your partner (revive.h, [coop] partner_revive).
+    class VoiceChat* voice_ = nullptr;  // push-to-talk (voice_chat.h); owned by mod.cpp
+    bool revive_on_ = true;
+    revive::DeadSide revive_dead_;
+    revive::Reviver reviver_;
+    revive::Rescue rescue_;
+    uint32_t down_hint_ms_ = 0;   // when we were last told about the button; 0 = not this time
+    bool both_down_told_ = false;
+    uint32_t death_diag_ms_ = 0;  // the death scene is logged once more then
+    uint32_t life_deaths_ = 0, life_revives_ = 0, life_self_ = 0;
+    bool life_seeded_ = false;
+    void update_revive(bool connected, uint32_t now_ms);
+    void rescue_ourselves(bool connected, bool held, uint32_t now_ms);
+    bool request_get_up(uint32_t now_ms);
+    void on_revive(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+    // Quests and boss fights for both of us (share_gate.h).
+    ShareGate share_;
+    ShareGate::State share_told_ = ShareGate::State::Off;
+    void update_share(bool connected, uint32_t now_ms);
+    // Minigames (minigames.h): Ctrl+7 rock-paper-scissors, Ctrl+8 hunting contest, Ctrl+9 hide and seek.
+    minigames::Rps rps_;
+    minigames::Hunt hunt_;
+    minigames::HideSeek hide_;
+    uint32_t hunt_credit_ = 0;        // kills of ours made on their enemies (they tell us)
+    uint32_t kills_theirs_seen_ = 0;  // capture_kills().theirs_here already credited
+    uint32_t hunt_shown_ms_ = 0, hide_shown_ms_ = 0;
+    // Kill feed and stamina (0.5.73).
+    minigames::KillFeed feed_;
+    uint32_t kills_ours_seen_ = 0;
+    bool kills_seeded_ = false;
+    std::atomic<int> own_stamina_pct_{-1};
+    std::atomic<int> partner_stamina_pct_{-1};
+    int stamina_sent_ = -1;
+    // Duel and fishing contest (0.5.73).
+    minigames::Duel duel_;
+    minigames::Hunt fish_;
+    uint32_t fish_shown_ms_ = 0;
+    int64_t duel_start_hp_ = 0, duel_shadow_hp_ = 0, duel_seen_hp_ = 0;  // x1000
+    void duel_begin();
+    void duel_heal();
+    void duel_finish();
+    void update_duel(uint32_t now_ms);
+    void on_duel_hit(uint8_t round, uint32_t base, uint32_t now_ms);
+    uint32_t stamina_sent_ms_ = 0;
+    bool send_game(const minigames::Msg& m, uint32_t now_ms);
+    std::string partner_or(const char* fallback) const;
+    bool minigame_keys(uint32_t pressed, uint32_t now_ms);
+    void end_minigame(uint32_t seq, const std::string& line);
+    void update_minigames(bool connected, uint32_t now_ms);
+    void on_game(const std::vector<uint8_t>& bytes, uint32_t now_ms);
+
+    // The other player as a pin on our map (puppet_map_pin).
+    bool map_pin_;
+    uint32_t pin_owner_ = 0;  // 0 = no pin shown
+    proto::Vec3 pin_pos_{};
+    uint32_t pin_ms_ = 0;
+    uint32_t pin_wanted_ms_ = 0;  // last time a pin was wanted
+
+    ClockMapper clock_;
+    uint64_t events_in_ = 0, events_waiting_clock_ = 0;
+
+    // Log marks (log_mark.h). The hits are only kept for the mark's lines.
+    struct Hit {
+        uint32_t ms = 0;  // 0 = none yet
+        uint32_t copy = 0, attack = 0;
+        bool on_enemy = false;  // a player's blow on an enemy (GuestHit), else an enemy's on a player
+    };
+    static void note_hit(Hit& h, const proto::GameEvent& ev, uint32_t now_ms);
+    void on_mark(const log_mark::Msg& m, uint32_t now_ms);
+    void log_mark_state(uint32_t number, uint32_t now_ms);
+    uint32_t marks_ = 0;             // the highest number either side used
+    std::deque<uint32_t> marks_in_;  // when theirs came lately
+    Hit hit_out_, hit_in_;
+};
+
+}  // namespace cdmp::net
